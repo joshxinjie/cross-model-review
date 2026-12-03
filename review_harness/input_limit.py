@@ -27,6 +27,13 @@ def fit_request(root, cfg: dict, pack: dict, measure, limit: int, reviewer: str 
     """measure(system, messages) -> characters the provider would send. Updates pack in place (text, files, dropped,
     tokens, items) and returns a record of what was left out, or None when the request already fits."""
     target = limit - retry_reserve(cfg)
+    # The token-budget pass (context.fit_to_budget) truncates a required item rather than drop it. Behind a hard
+    # limit that would be a review of part of the diff or instructions presented as whole, so stop instead.
+    cut = [d for d in pack["dropped"] if d.endswith(" (truncated)")]
+    if cut:
+        raise InputTooLarge(
+            f"Required context for {reviewer} was already cut to fit the size budget ({', '.join(cut)}), so the "
+            "reviewer was not called. " + _smaller_scope(pack))
 
     def size() -> int:
         system, user = build_prompt(root, cfg, pack)
@@ -45,10 +52,7 @@ def fit_request(root, cfg: dict, pack: dict, measure, limit: int, reviewer: str 
             raise InputTooLarge(
                 f"The required context for {reviewer} (instructions, review files, the diff and PR description: about "
                 f"{required:,} characters of material, {now:,} in the full request) is over its {limit:,}-character "
-                f"input limit once room for one retry is kept, so the reviewer was not called. "
-                + ("Review a smaller pull request (split it), or ask for another reviewer."
-                   if pack["scope"] == "pr" else
-                   "Review a smaller scope: run the project review on fewer areas."))
+                f"input limit once room for one retry is kept, so the reviewer was not called. " + _smaller_scope(pack))
         excess = now - target
         optional.sort(key=lambda k: (items[k].priority, len(items[k].text)), reverse=True)
         removed, gone = 0, set()
@@ -66,3 +70,28 @@ def fit_request(root, cfg: dict, pack: dict, measure, limit: int, reviewer: str 
         now = size()
     return {"limit_chars": limit, "target_chars": target, "request_chars_before": before,
             "request_chars_after": now, "omitted": omitted}
+
+
+def _smaller_scope(pack: dict) -> str:
+    return ("Review a smaller pull request (split it), or ask for another reviewer." if pack["scope"] == "pr" else
+            "Review a smaller scope: run the project review on fewer areas.")
+
+
+CUT_REPLY = "\n[... the rest of your previous reply was cut by the review harness to fit the input limit ...]"
+
+
+def retry_messages(system: str, messages: list[dict], reply: str, feedback: str, measure,
+                   limit: int | None) -> tuple[list[dict] | None, bool]:
+    """The conversation for a validation retry: messages, the previous reply, the feedback. The reply's length is not
+    bounded by the provider (Codex ignores max_output_tokens), so behind a hard limit the assembled retry is measured
+    and, when it doesn't fit, only as much of the reply as fits is kept. Returns (messages, reply_cut); messages is
+    None when not even the feedback fits, and then no retry is made."""
+    full = messages + [{"role": "assistant", "content": reply}, {"role": "user", "content": feedback}]
+    if not limit or measure(system, full) <= limit:
+        return full, False
+    bare = messages + [{"role": "assistant", "content": CUT_REPLY.strip()}, {"role": "user", "content": feedback}]
+    room = limit - measure(system, bare) - 256
+    if room <= 0:
+        return None, True
+    cut = messages + [{"role": "assistant", "content": reply[:room] + CUT_REPLY}, {"role": "user", "content": feedback}]
+    return (cut if measure(system, cut) <= limit else None), True

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .config import ROOT, get_author, get_reviewer, load_config, schema_path, today_sgt
 from .context import build_pr_pack, build_project_pack
-from .input_limit import InputTooLarge, fit_request
+from .input_limit import InputTooLarge, fit_request, retry_messages
 from .prompt import build_prompt, retry_message
 from .providers import Provider, get_provider
 from .validate import derive_verdict, extract_json, schema_errors, semantic_errors
@@ -51,14 +51,21 @@ def run_review(root: Path, cfg: dict, reviewer: dict, provider: Provider, pack: 
     messages = [{"role": "user", "content": user}]
     usage_in = usage_out = 0
     review, errors = None, ["not run"]
+    retry_note = None
     for attempt in range(1, MAX_ATTEMPTS + 1):
         c = provider.complete(system, messages, cfg["limits"]["max_output_tokens"])
         usage_in += c.input_tokens
         usage_out += c.output_tokens
         review, errors = check(c.text, pack["scope"], schema, repo or root)
-        if not errors:
+        if not errors or attempt == MAX_ATTEMPTS:
             break
-        messages += [{"role": "assistant", "content": c.text}, {"role": "user", "content": retry_message(errors)}]
+        nxt, cut = retry_messages(system, messages, c.text, retry_message(errors), provider.request_chars, limit)
+        if nxt is None:                             # not even the feedback fits: report the invalid reply as is
+            retry_note = "no retry: the correction request would be over the reviewer's input limit"
+            break
+        if cut:
+            retry_note = "previous reply cut to fit the reviewer's input limit for the retry"
+        messages = nxt
     meta = {
         "reviewer": reviewer["name"], "provider": reviewer["provider"], "model": reviewer["model"],
         "scope": pack["scope"], "date": today_sgt(),
@@ -68,6 +75,8 @@ def run_review(root: Path, cfg: dict, reviewer: dict, provider: Provider, pack: 
     if trimmed:                                     # files left out to fit the provider's input limit
         meta["input_limit"] = trimmed
         meta["partial_coverage"] = True
+    if retry_note:
+        meta["retry_input_limit"] = retry_note
     if errors:
         meta["invalid"] = errors
         return {"meta": meta, "review": review}

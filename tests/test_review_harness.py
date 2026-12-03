@@ -2056,6 +2056,10 @@ class LimitedProvider(FakeProvider):
     def request_chars(self, system, messages):
         return len(CX.render_prompt(system, messages))
 
+    def complete(self, system, messages, max_output_tokens):
+        assert self.request_chars(system, messages) <= self.max_input_chars, "over the input limit"
+        return super().complete(system, messages, max_output_tokens)
+
 
 def CODEX_LEN(system, messages):
     return len(CX.render_prompt(system, messages))
@@ -2145,3 +2149,51 @@ def test_summary_notes_partial_coverage_and_verdict_correction_independently():
     partial["meta"].update(partial_coverage=True, input_limit={"omitted": ["a.py", "b.py"]})
     text = P.render_summary(partial, [])
     assert "**partial coverage**: 2 files left out" in text and "verdict corrected" not in text
+
+
+def test_retry_after_an_oversized_invalid_reply_is_cut_to_fit_the_limit():           # PR19 review P1
+    pack = _limit_pack((1000, 0), (2000, 1))
+    limit = _request(pack) + IL.retry_reserve(CFG) + 10        # the first request fits with room to spare
+    review = _valid_review()
+    review["scope"] = "project"
+    huge = "not json " + "y" * (IL.retry_reserve(CFG) * 3)     # far longer than max_output_tokens would allow
+    fake = LimitedProvider([huge, json.dumps(review)], limit)
+    env = R.run_review(ROOT, CFG, REVIEWER, fake, pack)
+    assert env["meta"]["attempts"] == 2 and "invalid" not in env["meta"]
+    retry = fake.calls[1]
+    assert retry[1]["content"].endswith(IL.CUT_REPLY) and len(retry[1]["content"]) < len(huge)
+    assert "did not pass validation" in retry[2]["content"]
+    assert env["meta"]["retry_input_limit"].startswith("previous reply cut")
+
+
+def test_retry_is_skipped_when_not_even_the_feedback_fits():
+    msgs = [{"role": "user", "content": "u" * 100}]
+    out, cut = IL.retry_messages("s", msgs, "r" * 50, "f" * 500, CODEX_LEN, CODEX_LEN("s", msgs) + 100)
+    assert out is None and cut
+    out, cut = IL.retry_messages("s", msgs, "r" * 50, "f", CODEX_LEN, None)       # no limit: unchanged
+    assert not cut and out[1]["content"] == "r" * 50
+
+
+def test_codex_stops_when_the_token_budget_already_truncated_required_context(tmp_path):   # PR19 review P2
+    def sh(*a):
+        subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True)
+    sh("init", "-q", "-b", "main")
+    sh("config", "user.email", "t@t")
+    sh("config", "user.name", "t")
+    (tmp_path / "big.py").write_text("x = 0\n")
+    sh("add", "-A")
+    sh("commit", "-qm", "base")
+    sh("checkout", "-qb", "feature")
+    (tmp_path / "big.py").write_text("".join(f"x{k} = {k}\n" for k in range(40000)))    # a large diff
+    sh("commit", "-qam", "change")
+    cfg = copy.deepcopy(CFG)
+    cfg["limits"]["max_input_tokens"]["pr"] = 20000             # the packer must truncate the DIFF
+    pack = C.build_pr_pack(tmp_path, cfg, "main", "feature", "T", "B")
+    assert any(d.startswith("DIFF") and d.endswith("(truncated)") for d in pack["dropped"])
+    fake = LimitedProvider([json.dumps(_valid_review())], CX.MAX_INPUT_CHARS)
+    with pytest.raises(IL.InputTooLarge, match="already cut.*smaller pull request"):
+        R.run_review(ROOT, cfg, REVIEWER, fake, pack)
+    assert fake.calls == []
+    claude = FakeProvider([json.dumps(_valid_review())] * 2)    # no hard limit: unchanged, the reviewer runs
+    R.run_review(ROOT, cfg, REVIEWER, claude, pack)
+    assert claude.calls

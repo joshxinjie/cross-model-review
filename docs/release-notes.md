@@ -16,6 +16,12 @@ were exposed, including any quarterly project review on the `gpt` reviewer.
 - The review file records `meta.input_limit` (limit, sizes before and after, every omitted file) and
   `meta.partial_coverage`; omitted files also appear in `context_dropped` as `<path> (input limit)`. The posted
   summary shows **partial coverage** with the count, and the prompt tells the reviewer the review does not cover them.
+- Behind the limit, the token-budget pass truncating a required item (`<label> (truncated)`, e.g. a very large PR's
+  diff) also stops the run before the call. Before this change Codex reviewed the cut diff; now it asks for a smaller
+  PR. Claude reviewers keep the old behaviour.
+- The validation retry is measured too. Codex doesn't enforce `max_output_tokens`, so a long invalid reply could push
+  the retry over the limit; when the full history doesn't fit, only as much of the previous reply as fits is kept
+  (`meta.retry_input_limit` says so), and if not even the feedback fits, no retry is made.
 - The Codex provider also refuses an oversized request itself before starting the CLI (`InputTooLargeError`), which
   covers `/respond` and any other caller.
 - `--dry-run` reports what the check would leave out for a Codex reviewer, without a login.
