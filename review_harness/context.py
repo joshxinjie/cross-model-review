@@ -217,7 +217,7 @@ def build_pr_pack(root: Path, cfg: dict, base: str, head: str = "HEAD",
     kept, dropped = fit_to_budget(items, cfg["limits"]["max_input_tokens"]["pr"])
     return {"scope": "pr", "text": render(kept), "diff": diff, "changed": changed, "dependents": deps,
             "files": [it.label for it in kept], "dropped": dropped,
-            "tokens": sum(it.tokens for it in kept)}
+            "tokens": sum(it.tokens for it in kept), "items": kept}
 
 
 def build_project_pack(root: Path, cfg: dict, areas: list[str] | None = None, trusted: Path | None = None) -> dict:
@@ -241,4 +241,4 @@ def build_project_pack(root: Path, cfg: dict, areas: list[str] | None = None, tr
     kept, dropped = fit_to_budget(items, cfg["limits"]["max_input_tokens"]["project"])
     return {"scope": "project", "text": render(kept), "diff": "", "changed": [], "dependents": [],
             "files": [it.label for it in kept], "dropped": dropped,
-            "tokens": sum(it.tokens for it in kept)}
+            "tokens": sum(it.tokens for it in kept), "items": kept}

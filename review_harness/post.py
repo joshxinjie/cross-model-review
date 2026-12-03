@@ -76,6 +76,10 @@ def render_summary(envelope: dict, not_inline: list[dict] | None = None, decisio
                      + "\n\n---\n\n".join(f"`{location(f)}`\n\n{finding_body(f)}" for f in findings)
                      + "\n</details>\n")
     notes = []
+    if meta.get("partial_coverage"):
+        left = len((meta.get("input_limit") or {}).get("omitted", []))
+        notes.append(f"**partial coverage**: {left} file{'' if left == 1 else 's'} left out to fit the reviewer's "
+                     "input limit (listed in the review file); the review does not cover them")
     if meta.get("verdict_adjusted_from"):
         notes.append(f"verdict corrected from `{meta['verdict_adjusted_from']}` by the severity rules")
     if meta.get("context_dropped"):

@@ -5,6 +5,8 @@ from pathlib import Path
 
 from .config import schema_path
 
+MAX_DROPPED_LISTED = 200          # the full list is in the review's meta; the prompt names this many
+
 OUTPUT_RULES = """\
 ## Output format (mandatory)
 
@@ -31,8 +33,11 @@ def build_prompt(root: Path, cfg: dict, pack: dict) -> tuple[str, str]:
               + OUTPUT_RULES.format(scope=pack["scope"], schema=json.dumps(schema, indent=1)))
     dropped = ""
     if pack["dropped"]:
+        shown = pack["dropped"][:MAX_DROPPED_LISTED]
+        more = len(pack["dropped"]) - len(shown)
         dropped = ("\nThese files were left out to fit the size limit; do not assume their contents: "
-                   + ", ".join(pack["dropped"]) + "\n")
+                   + ", ".join(shown) + (f", and {more} more" if more else "")
+                   + ". This review does not cover them.\n")
     closing = ""
     info = pack.get("round") or {}
     if pack["scope"] == "pr" and info.get("closing"):
