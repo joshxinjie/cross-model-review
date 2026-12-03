@@ -86,7 +86,9 @@ limits:
   max_findings: 15
   max_input_tokens:          # context pack size; the harness trims lowest-priority files first
     pr: 150000
-    project: 400000
+    project: 400000            # Codex also refuses one request over 1,048,576 characters (about 260k tokens
+                               # here): the harness drops lower-priority files to fit and marks the review
+                               # "partial coverage" (review_harness/input_limit.py)
   max_output_tokens: 16000
   max_agent_turns: 40          # Claude Code reviewers: tool calls before it must answer
   agent_timeout_minutes: 25    # Claude Code: one budget per run, shared by the retry (job limit 45)

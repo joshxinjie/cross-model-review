@@ -1,5 +1,34 @@
 # Unreleased
 
+## Codex input limit: fit the request, flag partial coverage
+
+The Codex CLI refuses a single input over 1,048,576 characters. The harness sizes packs in estimated tokens
+(characters/4), so a project pack under the 400,000-token cap could still be about 1.6M characters and fail in
+seconds (agentic-harness-notes, 1 Dec: 1,109,990 characters). Projects whose included text passes about 1M characters
+were exposed, including any quarterly project review on the `gpt` reviewer.
+
+- Before the first call, `run_review` measures the real request Codex would receive (wrapper, instructions, schema
+  and pack) and, only if it is over the limit less room for one validation retry, drops whole files in the pack's own
+  priority order (highest priority number first, largest first) until it fits (`review_harness/input_limit.py`).
+  A request under the limit is unchanged.
+- Required context (priority 0: the diff, the PR description, the review process's own files) is never dropped
+  there. If it alone doesn't fit, the run stops before Codex is called and asks for a smaller scope.
+- The review file records `meta.input_limit` (limit, sizes before and after, every omitted file) and
+  `meta.partial_coverage`; omitted files also appear in `context_dropped` as `<path> (input limit)`. The posted
+  summary shows **partial coverage** with the count, and the prompt tells the reviewer the review does not cover them.
+- Behind the limit, the token-budget pass truncating a required item (`<label> (truncated)`, e.g. a very large PR's
+  diff) also stops the run before the call. Before this change Codex reviewed the cut diff; now it asks for a smaller
+  PR. Claude reviewers keep the old behaviour.
+- The validation retry is measured too. Codex doesn't enforce `max_output_tokens`, so a long invalid reply could push
+  the retry over the limit; when the full history doesn't fit, only as much of the previous reply as fits is kept
+  (`meta.retry_input_limit` says so), and if not even the feedback fits, no retry is made.
+- The Codex provider also refuses an oversized request itself before starting the CLI (`InputTooLargeError`), which
+  covers `/respond` and any other caller.
+- `--dry-run` reports what the check would leave out for a Codex reviewer, without a login.
+
+Claude reviewers have no such limit and are unaffected. No config change is needed; projects pick this up when they
+move their harness pin. A lower project cap (as in agentic-harness-notes #49) remains a valid local choice.
+
 ## GPT-6.2 reviewer template migration
 
 The template's normal `gpt` reviewer now pins `gpt-6.2-sol`, retaining high reasoning

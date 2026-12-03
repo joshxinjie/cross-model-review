@@ -51,6 +51,19 @@ LIMIT_FAILURE = re.compile(r"usage limit|rate limit|\b429\b|quota", re.I)
 # setting the harness passes for this, so the provider retries once with less reasoning (LOWER_EFFORT).
 OUTPUT_CAP = re.compile(r"max_output_tokens|max output tokens", re.I)
 LOWER_EFFORT = {"xhigh": "high", "high": "medium", "medium": "low"}
+# The CLI refuses one input longer than this many characters (agentic-harness-notes run 46774907452: 1,109,990 chars
+# against 1,048,576). It counts characters, not tokens, so the token budget in limits.max_input_tokens can't bound it.
+MAX_INPUT_CHARS = 1_048_576
+
+
+def render_prompt(system: str, messages: list[dict], mode: str = "review") -> str:
+    """The exact text sent to the CLI on stdin: instructions, the mode's hint, then the (flattened) conversation."""
+    hint = TEST_HINT if mode == "review" else RESPOND_HINT
+    return f"# Instructions\n\n{system}\n\n{hint}\n\n# Task\n\n{flatten(messages)}"
+
+
+class InputTooLargeError(RuntimeError):
+    """The request is over the CLI's input limit; Codex was not called."""
 
 
 class OutputCapError(RuntimeError):
@@ -214,6 +227,11 @@ def make_workspace(src: Path, parent: Path) -> Path:
 
 
 class CodexProvider(Provider):
+    max_input_chars = MAX_INPUT_CHARS
+
+    def request_chars(self, system: str, messages: list[dict]) -> int:
+        return len(render_prompt(system, messages, self.mode))
+
     def __init__(self, reviewer: dict, cwd: Path = ROOT, work_dir: Path | None = None, binary: str = "codex",
                  environ=os.environ, mode: str = "review", schema: dict | None = None):
         """reviewer: a reviewer or author entry of review/config.yaml. mode "respond" makes it the author."""
@@ -260,6 +278,11 @@ class CodexProvider(Provider):
             return self._attempt(system, messages, lower)
 
     def _attempt(self, system: str, messages: list[dict], effort: str | None) -> Completion:
+        prompt = render_prompt(system, messages, self.mode)
+        if len(prompt) > MAX_INPUT_CHARS:            # fail before the CLI (and the run's time budget) is spent
+            raise InputTooLargeError(
+                f"The request to Codex is {len(prompt):,} characters, over its {MAX_INPUT_CHARS:,}-character input "
+                "limit, so Codex was not called. Review a smaller scope (fewer areas, or a smaller pull request).")
         retry = self.deadline is not None
         if not retry:
             self.deadline = time.monotonic() + self.timeout
@@ -280,10 +303,10 @@ class CodexProvider(Provider):
             schema_file, last_file = home / "schema.json", home / "last.json"
             schema_file.write_text(json.dumps(strict_schema(self.schema)))
             if self.mode == "review":
-                work, extra, hint = make_workspace(self.cwd, Path(work_parent)), (), TEST_HINT
+                work, extra = make_workspace(self.cwd, Path(work_parent)), ()
                 tmp = work / ".tmp"
             else:                                    # the author edits the real checkout; temp files stay outside it
-                work, tmp, hint = self.cwd, Path(work_parent) / "tmp", RESPOND_HINT
+                work, tmp = self.cwd, Path(work_parent) / "tmp"
                 tmp.mkdir()
                 extra = (str(tmp),)
 
@@ -295,7 +318,6 @@ class CodexProvider(Provider):
                     now = []
                 return sorted(set(seeded_secrets) | set(now), key=len, reverse=True)
 
-            prompt = f"# Instructions\n\n{system}\n\n{hint}\n\n# Task\n\n{flatten(messages)}"
             try:
                 result = self._run(build_command(self.binary, self.model, effort, str(schema_file),
                                                  str(last_file), str(work), self.mode, extra),

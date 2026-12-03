@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .config import ROOT, get_author, get_reviewer, load_config, schema_path, today_sgt
 from .context import build_pr_pack, build_project_pack
+from .input_limit import InputTooLarge, fit_request, retry_messages
 from .prompt import build_prompt, retry_message
 from .providers import Provider, get_provider
 from .validate import derive_verdict, extract_json, schema_errors, semantic_errors
@@ -42,24 +43,40 @@ def run_review(root: Path, cfg: dict, reviewer: dict, provider: Provider, pack: 
     """Call the reviewer, validate, retry once, correct the verdict; return the envelope (not yet saved).
     root holds the harness (instructions, schema); repo is the checkout under review (default: root)."""
     schema = json.loads(schema_path(root, cfg).read_text())
+    trimmed = None
+    limit = getattr(provider, "max_input_chars", None)
+    if limit:                                       # Codex: a hard limit in characters (input_limit.py)
+        trimmed = fit_request(root, cfg, pack, provider.request_chars, limit, reviewer["name"])
     system, user = build_prompt(root, cfg, pack)
     messages = [{"role": "user", "content": user}]
     usage_in = usage_out = 0
     review, errors = None, ["not run"]
+    retry_note = None
     for attempt in range(1, MAX_ATTEMPTS + 1):
         c = provider.complete(system, messages, cfg["limits"]["max_output_tokens"])
         usage_in += c.input_tokens
         usage_out += c.output_tokens
         review, errors = check(c.text, pack["scope"], schema, repo or root)
-        if not errors:
+        if not errors or attempt == MAX_ATTEMPTS:
             break
-        messages += [{"role": "assistant", "content": c.text}, {"role": "user", "content": retry_message(errors)}]
+        nxt, cut = retry_messages(system, messages, c.text, retry_message(errors), provider.request_chars, limit)
+        if nxt is None:                             # not even the feedback fits: report the invalid reply as is
+            retry_note = "no retry: the correction request would be over the reviewer's input limit"
+            break
+        if cut:
+            retry_note = "previous reply cut to fit the reviewer's input limit for the retry"
+        messages = nxt
     meta = {
         "reviewer": reviewer["name"], "provider": reviewer["provider"], "model": reviewer["model"],
         "scope": pack["scope"], "date": today_sgt(),
         "input_tokens": usage_in, "output_tokens": usage_out, "attempts": attempt,
         "context_files": pack["files"], "context_dropped": pack["dropped"], "context_tokens_est": pack["tokens"],
     }
+    if trimmed:                                     # files left out to fit the provider's input limit
+        meta["input_limit"] = trimmed
+        meta["partial_coverage"] = True
+    if retry_note:
+        meta["retry_input_limit"] = retry_note
     if errors:
         meta["invalid"] = errors
         return {"meta": meta, "review": review}
@@ -134,11 +151,19 @@ def _main(args) -> int:
         scope_tag = "project"
 
     if args.dry_run:
+        limit = {}
+        if reviewer["provider"] == "codex":         # what the input-limit check would do, without a login
+            from .providers.codex import MAX_INPUT_CHARS, render_prompt
+            try:
+                limit["input_limit"] = fit_request(root, cfg, pack, lambda s, m: len(render_prompt(s, m)),
+                                                      MAX_INPUT_CHARS, reviewer["name"])
+            except InputTooLarge as e:
+                limit["input_limit_error"] = str(e)
         system, user = build_prompt(root, cfg, pack)
         print(json.dumps({"reviewer": reviewer["name"], "model": reviewer["model"], "scope": pack["scope"],
                           "files": len(pack["files"]), "dropped": pack["dropped"], "round": pack.get("round"),
-                          "prompt_tokens_est": (len(system) + len(user)) // 4}, indent=1))
-        return 0
+                          "prompt_tokens_est": (len(system) + len(user)) // 4, **limit}, indent=1))
+        return 2 if "input_limit_error" in limit else 0
 
     from .progress import Progress
     progress = Progress(f"Cross-model review by {reviewer['name']} (`{reviewer['model']}`)")

@@ -1114,7 +1114,8 @@ def test_early_cli_exit_reports_its_stderr_not_a_broken_pipe(tmp_path):      # P
     p = CX.CodexProvider(CFG["reviewers"]["gpt"], cwd=ROOT, work_dir=tmp_path, binary=fake_codex(tmp_path, "early"),
                          environ=codex_env_for(tmp_path))
     with pytest.raises(RuntimeError, match="unexpected argument '--ephemeral'"):
-        p.complete("s", [{"role": "user", "content": "x" * 2_000_000}], 10)
+        # far past a pipe buffer, but under the input limit the provider now checks first
+        p.complete("s", [{"role": "user", "content": "x" * 900_000}], 10)
     early = tmp_path / "early.sh"
     early.write_text("#!/bin/sh\necho 'bad flag --tools' >&2\nexit 2\n")
     early.chmod(0o755)
@@ -2038,3 +2039,161 @@ def test_invalidation_names_at_most_five_files():
     assert "f4.py and 3 more" in out["responses"][0]["verification"]["detail"]
     assert resp["responses"][0]["verification"]["outcome"] == "passed"          # the input is not changed
     assert RS.invalidate_verification(resp, []) is resp
+
+
+# ---- provider input limit (Codex refuses one request over 1,048,576 characters) ---------------------------------------
+
+from review_harness import input_limit as IL
+
+
+class LimitedProvider(FakeProvider):
+    """A fake with a small hard limit in characters, measured like Codex's wrapper."""
+
+    def __init__(self, replies, limit):
+        super().__init__(replies)
+        self.max_input_chars = limit
+
+    def request_chars(self, system, messages):
+        return len(CX.render_prompt(system, messages))
+
+    def complete(self, system, messages, max_output_tokens):
+        assert self.request_chars(system, messages) <= self.max_input_chars, "over the input limit"
+        return super().complete(system, messages, max_output_tokens)
+
+
+def CODEX_LEN(system, messages):
+    return len(CX.render_prompt(system, messages))
+
+
+def _limit_pack(*sizes_and_priorities):
+    items = [C.Item(f"f{k}.py", "x" * n, p) for k, (n, p) in enumerate(sizes_and_priorities)]
+    return {"scope": "project", "text": C.render(items), "diff": "", "changed": [], "dependents": [],
+            "files": [it.label for it in items], "dropped": [], "tokens": sum(it.tokens for it in items),
+            "items": items}
+
+
+def _request(pack):
+    from review_harness.prompt import build_prompt
+    system, user = build_prompt(ROOT, CFG, pack)
+    return len(CX.render_prompt(system, [{"role": "user", "content": user}]))
+
+
+def test_input_limit_leaves_a_request_under_the_limit_unchanged():
+    pack = _limit_pack((1000, 0), (2000, 1))
+    before = copy.deepcopy({k: v for k, v in pack.items() if k != "items"})
+    limit = _request(pack) + IL.retry_reserve(CFG) + 1
+    assert IL.fit_request(ROOT, CFG, pack, CODEX_LEN, limit) is None
+    assert {k: v for k, v in pack.items() if k != "items"} == before
+
+
+def test_input_limit_drops_lowest_priority_largest_files_until_the_request_fits():
+    pack = _limit_pack((1000, 0), (30000, 1), (20000, 2), (40000, 2), (500, 2))
+    full = _request(pack)
+    limit = full - 50000 + IL.retry_reserve(CFG)          # about 50k characters must go
+    rec = IL.fit_request(ROOT, CFG, pack, CODEX_LEN, limit, "gpt")
+    assert rec["omitted"][0] == "f3.py"                    # priority 2, largest first
+    assert "f0.py" in pack["files"] and "f1.py" in pack["files"]   # required and higher-priority files stay
+    assert rec["request_chars_before"] == full and rec["request_chars_after"] <= rec["target_chars"]
+    assert _request(pack) == rec["request_chars_after"] <= limit - IL.retry_reserve(CFG)
+    assert all(f"{x} (input limit)" in pack["dropped"] for x in rec["omitted"])
+    from review_harness.prompt import build_prompt
+    assert "This review does not cover them" in build_prompt(ROOT, CFG, pack)[1]
+
+
+def test_input_limit_never_drops_required_context_and_stops_before_the_call():
+    pack = _limit_pack((60000, 0), (10000, 1))
+    limit = _request(pack) - 20000 + IL.retry_reserve(CFG)   # the required file alone is over the target
+    fake = LimitedProvider([json.dumps(_valid_review())], limit)
+    with pytest.raises(IL.InputTooLarge, match="was not called.*fewer areas"):
+        R.run_review(ROOT, CFG, REVIEWER, fake, pack)
+    assert fake.calls == []                                 # the provider was never called
+    assert "f0.py" in pack["files"]                         # required context was not dropped
+
+
+def test_run_review_records_partial_coverage_and_the_summary_shows_it():
+    pack = _limit_pack((1000, 0), (30000, 1), (60000, 2))
+    limit = _request(pack) - 40000 + IL.retry_reserve(CFG)
+    review = _valid_review()
+    review["scope"] = "project"
+    fake = LimitedProvider([json.dumps(review)], limit)
+    env = R.run_review(ROOT, CFG, REVIEWER, fake, pack)
+    meta = env["meta"]
+    assert meta["partial_coverage"] is True and meta["input_limit"]["omitted"] == ["f2.py"]
+    assert "f2.py (input limit)" in meta["context_dropped"] and "f2.py" not in meta["context_files"]
+    sent = fake.calls[0][0]["content"]
+    assert "===== f2.py =====" not in sent and "===== f1.py =====" in sent and "f2.py (input limit)" in sent
+    assert "**partial coverage**: 1 file left out" in P.render_summary(env, [])
+
+
+def test_codex_refuses_an_oversized_request_without_calling_the_cli(tmp_path):
+    p = CX.CodexProvider(CFG["reviewers"]["gpt"], cwd=ROOT, work_dir=tmp_path, binary=fake_codex(tmp_path),
+                         environ=codex_env_for(tmp_path))
+    called = []
+    p._run = lambda *a, **k: called.append(1)
+    with pytest.raises(CX.InputTooLargeError, match="1,048,576-character input limit"):
+        p.complete("s", [{"role": "user", "content": "x" * CX.MAX_INPUT_CHARS}], 10)
+    assert called == []
+    assert p.max_input_chars == CX.MAX_INPUT_CHARS
+    assert p.request_chars("s", [{"role": "user", "content": "u"}]) == len(CX.render_prompt("s", [
+        {"role": "user", "content": "u"}]))
+
+
+def test_summary_notes_partial_coverage_and_verdict_correction_independently():
+    base = {"meta": {"reviewer": "gpt", "model": "m", "input_tokens": 1, "output_tokens": 1},
+            "review": {"verdict": "approve", "summary": "s", "findings": []}}
+    adjusted = copy.deepcopy(base)
+    adjusted["meta"]["verdict_adjusted_from"] = "changes_needed"
+    text = P.render_summary(adjusted, [])
+    assert "verdict corrected" in text and "partial coverage" not in text
+    partial = copy.deepcopy(base)
+    partial["meta"].update(partial_coverage=True, input_limit={"omitted": ["a.py", "b.py"]})
+    text = P.render_summary(partial, [])
+    assert "**partial coverage**: 2 files left out" in text and "verdict corrected" not in text
+
+
+def test_retry_after_an_oversized_invalid_reply_is_cut_to_fit_the_limit():           # PR19 review P1
+    pack = _limit_pack((1000, 0), (2000, 1))
+    limit = _request(pack) + IL.retry_reserve(CFG) + 10        # the first request fits with room to spare
+    review = _valid_review()
+    review["scope"] = "project"
+    huge = "not json " + "y" * (IL.retry_reserve(CFG) * 3)     # far longer than max_output_tokens would allow
+    fake = LimitedProvider([huge, json.dumps(review)], limit)
+    env = R.run_review(ROOT, CFG, REVIEWER, fake, pack)
+    assert env["meta"]["attempts"] == 2 and "invalid" not in env["meta"]
+    retry = fake.calls[1]
+    assert retry[1]["content"].endswith(IL.CUT_REPLY) and len(retry[1]["content"]) < len(huge)
+    assert "did not pass validation" in retry[2]["content"]
+    assert env["meta"]["retry_input_limit"].startswith("previous reply cut")
+
+
+def test_retry_is_skipped_when_not_even_the_feedback_fits():
+    msgs = [{"role": "user", "content": "u" * 100}]
+    out, cut = IL.retry_messages("s", msgs, "r" * 50, "f" * 500, CODEX_LEN, CODEX_LEN("s", msgs) + 100)
+    assert out is None and cut
+    out, cut = IL.retry_messages("s", msgs, "r" * 50, "f", CODEX_LEN, None)       # no limit: unchanged
+    assert not cut and out[1]["content"] == "r" * 50
+
+
+def test_codex_stops_when_the_token_budget_already_truncated_required_context(tmp_path):   # PR19 review P2
+    def sh(*a):
+        subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True)
+    sh("init", "-q", "-b", "main")
+    sh("config", "user.email", "t@t")
+    sh("config", "user.name", "t")
+    (tmp_path / "big.py").write_text("x = 0\n")
+    sh("add", "-A")
+    sh("commit", "-qm", "base")
+    sh("checkout", "-qb", "feature")
+    (tmp_path / "big.py").write_text("".join(f"x{k} = {k}\n" for k in range(40000)))    # a large diff
+    sh("commit", "-qam", "change")
+    cfg = copy.deepcopy(CFG)
+    cfg["limits"]["max_input_tokens"]["pr"] = 20000             # the packer must truncate the DIFF
+    pack = C.build_pr_pack(tmp_path, cfg, "main", "feature", "T", "B")
+    assert any(d.startswith("DIFF") and d.endswith("(truncated)") for d in pack["dropped"])
+    fake = LimitedProvider([json.dumps(_valid_review())], CX.MAX_INPUT_CHARS)
+    with pytest.raises(IL.InputTooLarge, match="already cut.*smaller pull request"):
+        R.run_review(ROOT, cfg, REVIEWER, fake, pack)
+    assert fake.calls == []
+    claude = FakeProvider([json.dumps(_valid_review())] * 2)    # no hard limit: unchanged, the reviewer runs
+    R.run_review(ROOT, cfg, REVIEWER, claude, pack)
+    assert claude.calls
