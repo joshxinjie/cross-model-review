@@ -65,15 +65,14 @@ reviewers:
     cli_version: 0.164.0          # keep in step with the workflows' codex-version input
     secret: CODEX_AUTH_JSON
     enabled: true
-  # Reserved opt-in for difficult reviews; disabled until the pinned CLI's context bounds are verified.
-  # See docs/release-notes.md: do not enable against the 400000-token project pack unchanged.
-  # Once validated, `/review gpt-astra` replaces the normal reviewer for an explicitly requested run.
+  # GPT-6.3 Astra pilot candidate; fail closed until isolated subscription and context validation.
+  # 0.177.1 is the minimum ChatGPT-authenticated CLI, not a change to the workflow default.
   # Never select automatically, schedule as an extra review, or use as a failure fallback.
   gpt-astra:
     provider: codex
-    model: gpt-6.2-astra
+    model: gpt-6.3-astra
     reasoning_effort: high
-    cli_version: 0.164.0
+    cli_version: 0.177.1
     secret: CODEX_AUTH_JSON
     enabled: false
   gemini:                         # not usable on a subscription in CI as of 2026-10

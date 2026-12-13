@@ -259,10 +259,11 @@ def test_astra_is_blocked_pending_context_validation():
     assert CFG["authors"]["codex"]["model"] == "gpt-6.1-sol"  # author is a separate role
     assert get_reviewer(CFG)["name"] == "gpt"
     astra = CFG["reviewers"]["gpt-astra"]
-    assert astra["model"] == "gpt-6.2-astra" and astra["enabled"] is False
+    assert astra["model"] == "gpt-6.3-astra" and astra["enabled"] is False
     assert astra["reasoning_effort"] == CFG["reviewers"]["gpt"]["reasoning_effort"] == "high"
     assert astra["secret"] == CFG["reviewers"]["gpt"]["secret"] == "CODEX_AUTH_JSON"
-    assert astra["cli_version"] == CFG["reviewers"]["gpt"]["cli_version"]
+    assert astra["cli_version"] == "0.177.1"
+    assert CFG["reviewers"]["gpt"]["cli_version"] == "0.164.0"
     with pytest.raises(ValueError, match="disabled"):
         get_reviewer(CFG, "gpt-astra")
     out = G.pr_target(CFG, pr_json(), "gpt-astra", [], TODAY)
@@ -271,7 +272,7 @@ def test_astra_is_blocked_pending_context_validation():
 
 
 @pytest.mark.parametrize("name", ["gpt", "gpt-astra"])
-def test_gpt62_reviewers_cannot_review_codex_authored_work(name):
+def test_gpt_reviewers_cannot_review_codex_authored_work(name):
     cfg = copy.deepcopy(CFG)
     cfg["reviewers"][name]["enabled"] = True  # even after a future explicit Astra opt-in
     assert get_reviewer(cfg, name)["name"] == name  # allowed against the default Claude author
