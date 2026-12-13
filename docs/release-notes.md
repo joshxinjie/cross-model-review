@@ -1,5 +1,36 @@
 # Unreleased
 
+## GPT-6.3 Astra opt-in pilot gates
+
+Reserve `gpt-astra` for GPT-6.3 Astra High with `@openai/codex@0.177.1`, the
+[documented minimum for ChatGPT-authenticated CLI](https://help.openai.com/en/articles/20001275-chatgpt-work-and-codex).
+Keep the candidate **disabled** in the shared template and test fixture. The default Sol
+reviewer, its CLI, Claude reviewers, `/respond` author settings, workflows and budgets
+are unchanged. Do not enable automatic selection, a scheduled extra review or paid fallback.
+
+1. Validate on one small, exact, Claude-authored Harness Notes PR snapshot in an
+   isolated, read-only environment with the existing ChatGPT subscription. Record the
+   CLI version, resolved model, effort, exact base and head, structured verdict and
+   usage. Do not publish or change the PR as part of this pilot. If entitlement or
+   budget is uncertain, stop rather than falling back.
+2. Before hosted enablement, independently verify that a consumer's trusted default
+   branch contains the opted-in reviewer config and that its review caller installs
+   the tested CLI through `codex-version`. A draft's branch config is not loaded by
+   the current workflow, and its CLI input applies to all Codex reviewers in that
+   invocation. Test the existing Sol route with the newer CLI before changing a caller
+   that shares the pin. Do not change the `/respond` caller for this pilot.
+3. Before enabling any hosted dispatch, establish reviewer-specific bounds for
+   full prompt, output/reasoning, retry and tool-history headroom. Astra's
+   [272,000-token default context](https://learn.chatgpt.com/docs/models?surface=app)
+   cannot accommodate the shared 400,000-token estimated project pack unchanged.
+   Keep the character ceiling and preserve required evidence. A passing bounded
+   PR review does not validate project reviews, truncation or compaction. Reject
+   oversized or partial inputs instead of treating them as complete reviews.
+
+A manual snapshot review does not validate the hosted `/review gpt-astra` entrypoint.
+Rollback for a future consumer deployment is to disable the optional slot and restore
+the prior review CLI pin if changed; the default reviewer is not switched by this draft.
+
 ## Codex input limit: fit the request, flag partial coverage
 
 The Codex CLI refuses a single input over 1,048,576 characters. The harness sizes packs in estimated tokens
