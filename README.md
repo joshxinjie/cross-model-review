@@ -24,10 +24,11 @@ Each PR's author is found from its branch name. The defaults (all set in your `r
 
 A reviewer from the same model family as the PR's author is refused, even when model IDs or provider aliases differ. Unknown or conflicting families fail closed. Project reviews use `default_author` for this check; they are not independent of every contributor.
 
-The `gpt` reviewer in the template uses GPT-6.2 Sol at high reasoning effort. The Codex author
-used by `/respond` remains separately pinned to GPT-6.1 Sol. A reserved `gpt-astra` reviewer
-is disabled pending validation of the pinned CLI's context bounds; see the
-[GPT-6.2 migration notes](docs/release-notes.md#gpt-62-reviewer-template-migration).
+The `gpt` reviewer in the template uses GPT-6.1 Sol at high reasoning effort, the same model as the Codex
+author used by `/respond`. GPT-6.2 Sol was refused on a ChatGPT login in one manual run on 20 Dec 2026, so the template
+is back on 6.1 ([release notes](docs/release-notes.md#gpt-62-sol-was-refused-on-a-chatgpt-login-template-back-on-gpt-61-sol)).
+A reserved `gpt-astra` reviewer is disabled: its access on a ChatGPT login is untested, and the pinned CLI's context
+bounds still need validation; see the [Astra activation blocker](docs/release-notes.md#astra-activation-blocker).
 It is intended only for an explicitly requested difficult review in place of the normal reviewer,
 with no automatic escalation or additional routine review.
 

@@ -246,7 +246,7 @@ def test_post_falls_back_when_inline_positions_rejected():
 # ---- config and provider --------------------------------------------------------------------------------------------
 
 def test_get_reviewer_guards():
-    assert get_reviewer(CFG)["model"] == "gpt-6.2-sol"
+    assert get_reviewer(CFG)["model"] == "gpt-6.1-sol"
     with pytest.raises(ValueError, match="disabled"):
         get_reviewer(CFG, "gemini")
     bad = copy.deepcopy(CFG)
@@ -1040,7 +1040,7 @@ def test_codex_failures_are_explained_and_login_kept(tmp_path):
 
 def test_gpt_reviewer_config_and_workflow_agree():
     gpt = get_reviewer(CFG, "gpt")
-    assert gpt["provider"] == "codex" and gpt["secret"] == "CODEX_AUTH_JSON" and gpt["model"] == "gpt-6.2-sol"
+    assert gpt["provider"] == "codex" and gpt["secret"] == "CODEX_AUTH_JSON" and gpt["model"] == "gpt-6.1-sol"
     assert G.pr_target(CFG, pr_json(), "gpt", [], TODAY)["provider"] == "codex"
     wf = (REPO / ".github" / "workflows" / "review.yml").read_text()
     assert '"@openai/codex@${{ inputs.codex-version }}"' in wf
