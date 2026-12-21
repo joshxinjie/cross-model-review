@@ -1,5 +1,21 @@
 # Unreleased
 
+## GPT-6.2 Sol refused on a ChatGPT login: template back on GPT-6.1 Sol
+
+The template's normal `gpt` reviewer goes back to `gpt-6.1-sol`, the previous known-good model, as the migration
+notes below prescribe when the new model can't run. The test fixture and the two tests that checked the model follow.
+
+The first live check failed. On 20 Dec 2026, `codex exec -m gpt-6.2-sol` with Codex CLI 0.164.0 on a ChatGPT login
+returned HTTP 400 `model_not_in_accessible_catalog`: "not supported when using Codex with a ChatGPT account". Every
+project runs the `gpt` reviewer on a ChatGPT login (`CODEX_AUTH_JSON`), so a project copying the template since #18
+would have had its first review fail, still using runner time.
+
+- No running project was affected: none had switched its reviewer to 6.2 Sol when the refusal was found.
+- Reasoning effort, CLI pin, secret, budgets and workflows are unchanged. No harness pin needs to move.
+- `gpt-astra` (`gpt-6.2-astra`) stays disabled. It was not tested; expect the same refusal on a ChatGPT login.
+- Revisit 6.2 Sol only after a run on the project's own ChatGPT login succeeds. Don't substitute an API key, a paid
+  provider or another model to get there.
+
 ## Codex input limit: fit the request, flag partial coverage
 
 The Codex CLI refuses a single input over 1,048,576 characters. The harness sizes packs in estimated tokens
