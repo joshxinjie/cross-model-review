@@ -1,8 +1,9 @@
 name: Cross-model review
 
 # A model from a different family reviews pull requests and the project, under REVIEW.md and review/config.yaml.
-# Start it from the GitHub app: comment "/review" (or "/review <reviewer>") on a pull request, or add the "review"
-# label; or Actions tab -> Cross-model review -> Run workflow. The reviewer only comments.
+# Start it from the GitHub app: comment "/review" (or "/review <reviewer>") on a pull request, or Actions tab ->
+# Cross-model review -> Run workflow. The reviewer only comments. No pull_request trigger: GitHub would load this
+# file from the PR's merge ref, so a PR could change its own pin and secrets. Comments and manual runs load it from main.
 # This is the harness reviewing its own pull requests. It calls the reusable workflow at a pinned, already-merged
 # commit (never this PR's code), so a pull request cannot change how it is reviewed. Pinned to adefa94 (#21 merge);
 # move both SHAs together in their own PR. Needs CODEX_AUTH_JSON (its own ChatGPT login) and SECRETS_WRITE_TOKEN.
@@ -10,8 +11,6 @@ name: Cross-model review
 on:
   issue_comment:
     types: [created]
-  pull_request:
-    types: [labeled]           # add opened, reopened, ready_for_review with triggers.review_on_open: true
   workflow_dispatch:
     inputs:
       scope:

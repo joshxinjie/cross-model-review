@@ -106,8 +106,7 @@ The summary must fit on a phone screen: the verdict, then the top three findings
 1. Findings are posted (inline comments for `pr`; a file `reviews/YYYY-MM-DD-<scope>-<reviewer>.json` for both). Every
    record is kept on the `reviewer/archive` branch, which is never merged; project reviews also arrive on `main`
    through their own `reviewer/` PR.
-2. The author answers each finding: comment `/respond` on the PR. The model that built the work (instructions in
-   [review/RESPOND.md](review/RESPOND.md)) decides accept, modify, reject or defer for each finding, applies the fixes
-   it accepts, and opens a pull request into the reviewed PR's branch. Merging it accepts the decisions; closing it
-   rejects them.
+2. The author answers each finding by hand on the PR: this repo has no `/respond` workflow yet, so fixes arrive as
+   ordinary commits on the PR and the author replies to each finding (accept, modify, reject or defer).
+   [review/RESPOND.md](review/RESPOND.md) is kept for a later `/respond` rollout.
 3. Every decision is added to [reviews/decisions.md](reviews/decisions.md).
