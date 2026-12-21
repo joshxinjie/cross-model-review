@@ -11,13 +11,12 @@ The error named the account type, not the CLI version. Every project runs the `g
 (`CODEX_AUTH_JSON`), so a copy of the #18 template would select 6.2 Sol, and its reviews could fail if that
 project's login received the same refusal.
 
-- No project reported a failed review. Dalio and Trading Lab had not switched to 6.2 Sol. Notes' reviews on
-  19-20 Dec ran normally, but its configured model is unconfirmed.
+- This single observation does not establish that any consumer's review failed.
 - Reasoning effort, CLI pin, secret, budgets and workflows are unchanged. No harness pin needs to move.
-- `gpt-astra` (`gpt-6.2-astra`) stays disabled. It uses the same login path, so the same refusal is possible; its
-  access is untested, and the context validation in the migration notes below still applies before enabling it.
-- Revisit 6.2 Sol only after a run on the project's own ChatGPT login succeeds. Don't substitute an API key, a paid
-  provider or another model to get there.
+- `gpt-astra` (`gpt-6.2-astra`) stays disabled. Its access is untested, and the context validation in the migration
+  notes below still applies before enabling it.
+- Each environment keeps its own compatibility gate: revisit 6.2 Sol only after a run on the project's own ChatGPT
+  login succeeds. Don't substitute an API key, a paid provider or another model to get there.
 
 ## Codex input limit: fit the request, flag partial coverage
 
