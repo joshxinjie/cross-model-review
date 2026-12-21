@@ -1,0 +1,52 @@
+name: Cross-model review
+
+# A model from a different family reviews pull requests and the project, under REVIEW.md and review/config.yaml.
+# Start it from the GitHub app: comment "/review" (or "/review <reviewer>") on a pull request, or add the "review"
+# label; or Actions tab -> Cross-model review -> Run workflow. The reviewer only comments.
+# This is the harness reviewing its own pull requests. It calls the reusable workflow at a pinned, already-merged
+# commit (never this PR's code), so a pull request cannot change how it is reviewed. Pinned to adefa94 (#21 merge);
+# move both SHAs together in their own PR. Needs CODEX_AUTH_JSON (its own ChatGPT login) and SECRETS_WRITE_TOKEN.
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request:
+    types: [labeled]           # add opened, reopened, ready_for_review with triggers.review_on_open: true
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: "pr (one pull request) or project (whole repo or chosen areas)"
+        type: choice
+        options: [pr, project]
+        default: pr
+      pr:
+        description: "PR number (pr scope)"
+        required: false
+        default: ""
+      reviewer:
+        description: "Reviewer name from review/config.yaml (blank = default)"
+        required: false
+        default: ""
+      areas:
+        description: "Project scope: space-separated paths (blank = config default_areas)"
+        required: false
+        default: ""
+  # schedule:                     # each cron also needs an entry in review/config.yaml `schedules`
+  #   - cron: "23 5 6 1,4,7,10 *"
+
+jobs:
+  review:
+    # Cheap pre-filter so ordinary comments don't start a runner; the harness makes the real decision.
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request && startsWith(github.event.comment.body, '/review'))
+    permissions:
+      contents: write          # review records on reviewer/archive, project-review PR branches
+      pull-requests: write     # review comments, project-review PRs
+      issues: write            # comments, reactions, removing the label
+    uses: joshxinjie/cross-model-review/.github/workflows/review.yml@adefa949a76cf78d0e5a705137570161d7d52c11   # pin: same full SHA as harness-ref
+    with:
+      harness-ref: adefa949a76cf78d0e5a705137570161d7d52c11   # keep identical to the SHA after @ above
+      install: "pip install -r requirements-dev.txt"
+      label: review
+    secrets: inherit
