@@ -1,5 +1,22 @@
 # Unreleased
 
+## Harness commands can no longer be shadowed by the checkout (security)
+
+`python -m` puts the current folder ahead of `PYTHONPATH`. The review job runs its harness commands
+(`review_harness.run`, `review_harness.post`) from the PR's checkout. So a PR that added a top-level `review_harness/`
+folder would have run its own code instead of the pinned harness: the review step holds the reviewer's credential,
+and the posting step holds the GitHub token. A stray `json.py` could do the same in the small login-masking scripts.
+Both reusable workflows now start every harness command and inline script with `python -P`, which leaves the
+current folder off the import path. The Codex sandbox probe (`python -c`, no imports, inside the sandbox) is the only
+exception. Tests check every call and show a shadow `review_harness/` being ignored.
+
+- **Who is affected:** every project, once it moves its pin to this commit. Until then, a PR there that adds a
+  top-level `review_harness/` folder can still run code with those credentials.
+- **What a project changes:** only its pin (both SHAs). The `python-version` input must be 3.11 or later (the
+  default is 3.12); on an older Python, `-P` is an unknown option and the job fails rather than running unsafely.
+- **Not fixed here:** the `install` command and, for agentic reviewers, the PR's tests still run on the same runner
+  that later holds the credentials. Moving them to a job without credentials is a separate design decision.
+
 ## GPT-6.2 Sol: refused with Codex CLI 0.164.0, template back on GPT-6.1 Sol
 
 The template's normal `gpt` reviewer goes back to `gpt-6.1-sol`, the previous known-good model, as the migration

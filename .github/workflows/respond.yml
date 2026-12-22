@@ -19,6 +19,7 @@ on:
         type: string
         default: joshxinjie/cross-model-review
       python-version:
+        description: "3.11 or later: harness commands run with `python -P` so the checkout can't shadow the harness"
         type: string
         default: "3.12"
       install:
@@ -93,7 +94,7 @@ jobs:
 
       - name: Decide what to answer
         id: gate
-        run: python -m review_harness.gate --respond
+        run: python -P -m review_harness.gate --respond
 
       - name: Explain why not
         if: steps.gate.outputs.run == 'false' && steps.gate.outputs.message != '' && steps.gate.outputs.pr != ''
@@ -156,7 +157,7 @@ jobs:
           EXPECT_REVIEW: ${{ needs.gate.outputs.review }}
           EXPECT_HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
           EXPECT_AUTHOR: ${{ needs.gate.outputs.author }}
-        run: python -m review_harness.gate --respond --recheck
+        run: python -P -m review_harness.gate --respond --recheck
 
       - name: Explain why it stopped
         if: steps.recheck.outputs.run == 'false' && steps.recheck.outputs.message != ''
@@ -263,7 +264,7 @@ jobs:
           # before the author starts; the push steps below restore one with `gh auth setup-git`.
           git config --local --unset-all http.https://github.com/.extraheader || true
           set +e
-          python -m review_harness.respond --work-dir "$RUNNER_TEMP/work" --review-file "$RUNNER_TEMP/review.json" \
+          python -P -m review_harness.respond --work-dir "$RUNNER_TEMP/work" --review-file "$RUNNER_TEMP/review.json" \
             --review-name "$REVIEW" --pr "$PR" --base "$BASE" --fixed-in "$BRANCH" \
             --summary-out "$RUNNER_TEMP/summary.md" --out "$RUNNER_TEMP/response.json" \
             --author "$AUTHOR" --head-ref "$HEAD_REF" --title "$PR_TITLE" --error-file "$RUNNER_TEMP/respond_error.txt"
@@ -285,7 +286,7 @@ jobs:
         run: |
           f="$RUNNER_TEMP/codex_auth_refreshed.json"
           [ -s "$f" ] || { echo "Codex login unchanged"; exit 0; }
-          python3 - "$f" <<'PY'
+          python3 -P - "$f" <<'PY'
           import json, sys
           def walk(v):
               if isinstance(v, dict):
@@ -353,9 +354,9 @@ jobs:
           git push -q origin "$BRANCH"
           echo "$BRANCH" > "$RUNNER_TEMP/pushed_branch"
           # Draft unless the configured check exited 0; a check that did not pass leads the description. Run from
-          # the trusted main checkout: `python -m` imports from the current folder first, and this is the PR's tree.
+          # the trusted main checkout; -P also stops the current folder shadowing the pinned harness.
           commit=$(git rev-parse HEAD)
-          (cd "$GITHUB_WORKSPACE" && python -m review_harness.fixpr --check-configured "$CHECK_CONFIGURED" \
+          (cd "$GITHUB_WORKSPACE" && python -P -m review_harness.fixpr --check-configured "$CHECK_CONFIGURED" \
             --check-code "$CHECK_CODE" --summary "$RUNNER_TEMP/summary.md" --check-output "$RUNNER_TEMP/check.txt" \
             --commit "$commit" --body-out "$RUNNER_TEMP/body.md") > "$RUNNER_TEMP/fixpr.txt"
           draft=$(sed -n 's/^draft=//p' "$RUNNER_TEMP/fixpr.txt")
