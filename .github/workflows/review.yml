@@ -20,6 +20,7 @@ on:
         type: string
         default: joshxinjie/cross-model-review
       python-version:
+        description: "3.11 or later: harness commands run with `python -P` so the checkout can't shadow the harness"
         type: string
         default: "3.12"
       install:
@@ -100,7 +101,7 @@ jobs:
 
       - name: Decide what to review
         id: gate
-        run: python -m review_harness.gate
+        run: python -P -m review_harness.gate
 
       - name: Explain why not
         if: steps.gate.outputs.run == 'false' && steps.gate.outputs.message != '' && steps.gate.outputs.pr != ''
@@ -230,7 +231,7 @@ jobs:
           probe="$RUNNER_TEMP/sandbox-probe"
           mkdir -p "$probe" && cd "$probe"
           if codex sandbox -c 'sandbox_mode="workspace-write"' -c sandbox_workspace_write.network_access=false \
-               -- python -c 'open("probe.txt", "w").write("ok"); print("Codex sandbox OK: commands and writes work")'; then
+               -- python -P -c 'open("probe.txt", "w").write("ok"); print("Codex sandbox OK: commands and writes work")'; then
             :
           else
             echo "::warning::Codex's sandbox could not start, so GPT will review without running commands or tests"
@@ -271,12 +272,12 @@ jobs:
           full_flag=""
           if [ "$FULL" = true ]; then full_flag="--full"; fi
           if [ "$SCOPE" = "pr" ]; then
-            out=$(python -m review_harness.run --scope pr --reviewer "$REVIEWER" --author "$AUTHOR" --base "origin/$BASE" --repo-dir "$GITHUB_WORKSPACE" \
+            out=$(python -P -m review_harness.run --scope pr --reviewer "$REVIEWER" --author "$AUTHOR" --base "origin/$BASE" --repo-dir "$GITHUB_WORKSPACE" \
                   --head pr-head --pr "$PR" --title "$TITLE" --body-file "$RUNNER_TEMP/pr_body.md" \
                   $full_flag --error-file "$RUNNER_TEMP/review_error.txt")
           else
             # shellcheck disable=SC2086  # AREAS is deliberately split into separate paths
-            out=$(python -m review_harness.run --scope project --reviewer "$REVIEWER" --repo-dir "$GITHUB_WORKSPACE" ${AREAS:+--areas $AREAS} \
+            out=$(python -P -m review_harness.run --scope project --reviewer "$REVIEWER" --repo-dir "$GITHUB_WORKSPACE" ${AREAS:+--areas $AREAS} \
                   --error-file "$RUNNER_TEMP/review_error.txt")
           fi
           code=$?
@@ -301,7 +302,7 @@ jobs:
         run: |
           f="$RUNNER_TEMP/codex_auth_refreshed.json"
           [ -s "$f" ] || { echo "Codex login unchanged"; exit 0; }
-          python3 - "$f" <<'PY'
+          python3 -P - "$f" <<'PY'
           import json, sys
           def walk(v):
               if isinstance(v, dict):
@@ -328,7 +329,7 @@ jobs:
           BASE: ${{ needs.gate.outputs.base }}
           FILE: ${{ steps.review.outputs.file }}
         run: |
-          python -m review_harness.post "$FILE" --repo "$GITHUB_REPOSITORY" --pr "$PR" \
+          python -P -m review_harness.post "$FILE" --repo "$GITHUB_REPOSITORY" --pr "$PR" \
             --base "origin/$BASE" --head pr-head --repo-dir "$GITHUB_WORKSPACE" --post
 
       - name: Open a PR with the project review
@@ -338,7 +339,7 @@ jobs:
           NAME: ${{ steps.review.outputs.name }}
         run: |
           gh auth setup-git                      # the review step removed the checkout's credential
-          python -m review_harness.post "$FILE" --summary-out "$RUNNER_TEMP/summary.md"
+          python -P -m review_harness.post "$FILE" --summary-out "$RUNNER_TEMP/summary.md"
           branch="reviewer/${NAME%.json}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

@@ -1077,7 +1077,7 @@ def test_review_step_holds_no_github_token_and_only_the_reviewers_secret():   # 
     assert "needs.gate.outputs.provider == 'codex' && secrets.CODEX_AUTH_JSON" in step
     assert "needs.gate.outputs.provider == 'claude-code' && secrets.CLAUDE_CODE_OAUTH_TOKEN" in step
     assert "OPENAI_API_KEY" not in step and "GEMINI_API_KEY" not in step
-    assert step.index("--unset-all http.https://github.com/.extraheader") < step.index("python -m review_harness.run")
+    assert step.index("--unset-all http.https://github.com/.extraheader") < step.index("python -P -m review_harness.run")
     assert wf.index("Hand the progress-comment token") < wf.index("      - name: Run the review")
     for later in ("      - name: Open a PR with the project review", "      - name: Archive the review record"):
         block = wf[wf.index(later):]
@@ -1188,7 +1188,7 @@ def test_respond_step_holds_no_github_token():                                  
     wf = (REPO / ".github" / "workflows" / "respond.yml").read_text()
     step = wf[wf.index("      - name: Author answers the findings"): wf.index("      - name: Nothing to answer")]
     assert 'GITHUB_TOKEN: ""' in step and 'GH_TOKEN: ""' in step and "PROGRESS_TOKEN_FILE" in step
-    assert step.index("--unset-all http.https://github.com/.extraheader") < step.index("python -m review_harness.respond")
+    assert step.index("--unset-all http.https://github.com/.extraheader") < step.index("python -P -m review_harness.respond")
     assert wf.index("Hand the progress-comment token") < wf.index("      - name: Author answers the findings")
     for later in ("      - name: Open the fix PR", "      - name: Archive the response record"):
         block = wf[wf.index(later):]
@@ -2197,3 +2197,36 @@ def test_codex_stops_when_the_token_budget_already_truncated_required_context(tm
     claude = FakeProvider([json.dumps(_valid_review())] * 2)    # no hard limit: unchanged, the reviewer runs
     R.run_review(ROOT, cfg, REVIEWER, claude, pack)
     assert claude.calls
+
+
+def python_calls_without_safe_path(text: str) -> list[str]:
+    """Every `python`/`python3` command in a workflow whose first option is not -P."""
+    calls = re.findall(r"(?<![\w./-])python3?[ \t]+[^\s`]+", text)
+    return [c for c in calls if c.split()[1] != "-P"]
+
+
+@pytest.mark.parametrize("workflow", ["review.yml", "respond.yml"])
+def test_workflows_run_python_with_a_safe_import_path(workflow):
+    """`python -m` puts the current folder ahead of PYTHONPATH. The review job runs in the PR's checkout, so a PR
+    that adds a top-level review_harness/ (or json.py) would run its own code with the reviewer's credential or the
+    posting token. Every Python the workflows start runs with -P, with no exceptions."""
+    wf = (REPO / ".github" / "workflows" / workflow).read_text()
+    assert "python -P -m review_harness" in wf
+    assert python_calls_without_safe_path(wf) == []
+    for unsafe in ("python3 -c 'pass'", "python -m review_harness.gate", "python3 - \"$f\" <<'PY'"):
+        assert python_calls_without_safe_path(f"{wf}\n          {unsafe}\n"), unsafe     # the check catches it
+
+
+def test_safe_import_path_ignores_a_shadow_harness_in_the_checkout(tmp_path):
+    """What -P buys: with a review_harness/ in the current folder, -m loads the pinned harness from PYTHONPATH."""
+    shadow = tmp_path / "review_harness"
+    shadow.mkdir()
+    (shadow / "__init__.py").write_text("raise SystemExit('SHADOW HARNESS RAN')\n")
+    env = dict(os.environ, PYTHONPATH=str(REPO))
+    env.pop("PYTHONSAFEPATH", None)          # it does what -P does, so the control case would prove nothing
+    unsafe = subprocess.run([sys.executable, "-m", "review_harness.minutes", "--help"], cwd=tmp_path, env=env,
+                            capture_output=True, text=True)
+    assert "SHADOW HARNESS RAN" in unsafe.stderr          # the hole this guards against
+    safe = subprocess.run([sys.executable, "-P", "-m", "review_harness.minutes", "--help"], cwd=tmp_path, env=env,
+                          capture_output=True, text=True)
+    assert safe.returncode == 0 and "SHADOW" not in safe.stdout + safe.stderr
