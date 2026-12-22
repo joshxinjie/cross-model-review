@@ -61,7 +61,7 @@ reviewers:
   # login: two projects sharing one would invalidate each other's refresh token.
   gpt:
     provider: codex
-    model: gpt-6.1-sol             # GPT-6.2 Sol was refused on a ChatGPT login, 20 Dec 2026 (docs/release-notes.md)
+    model: gpt-6.1-sol             # GPT-6.2 Sol was refused with Codex CLI 0.164.0, 20 Dec 2026 (docs/release-notes.md)
     reasoning_effort: high
     cli_version: 0.164.0          # keep in step with the workflows' codex-version input
     secret: CODEX_AUTH_JSON
@@ -105,7 +105,7 @@ limits:
 triggers:
   pr_comment_command: /review
   respond_command: /respond
-  pr_label: review             # must match the `label` input of the caller workflow
+  pr_label: review             # unused here: the caller has no label trigger (see its header)
   review_on_open: false        # true: also review each PR when it opens (add opened, reopened, ready_for_review to
                                # the caller workflow's pull_request types)
   skip_branches: [reviewer/]   # never review the reviewer's own output (project-review PRs ARE reviewed)

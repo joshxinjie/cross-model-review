@@ -5,7 +5,7 @@ name: Cross-model review
 # Cross-model review -> Run workflow. The reviewer only comments. No pull_request trigger: GitHub would load this
 # file from the PR's merge ref, so a PR could change its own pin and secrets. Comments and manual runs load it from main.
 # This is the harness reviewing its own pull requests. It calls the reusable workflow at a pinned, already-merged
-# commit (never this PR's code), so a pull request cannot change how it is reviewed. Pinned to adefa94 (#21 merge);
+# commit (never this PR's code), so a pull request cannot change how it is reviewed. Pinned to 01f3cf8 (#24 merge);
 # move both SHAs together in their own PR. Needs CODEX_AUTH_JSON (its own ChatGPT login) and SECRETS_WRITE_TOKEN.
 
 on:
@@ -43,9 +43,9 @@ jobs:
       contents: write          # review records on reviewer/archive, project-review PR branches
       pull-requests: write     # review comments, project-review PRs
       issues: write            # comments, reactions, removing the label
-    uses: joshxinjie/cross-model-review/.github/workflows/review.yml@adefa949a76cf78d0e5a705137570161d7d52c11   # pin: same full SHA as harness-ref
+    uses: joshxinjie/cross-model-review/.github/workflows/review.yml@01f3cf8481b6066555f5f865242d6d2c7e606a2d   # pin: same full SHA as harness-ref
     with:
-      harness-ref: adefa949a76cf78d0e5a705137570161d7d52c11   # keep identical to the SHA after @ above
+      harness-ref: 01f3cf8481b6066555f5f865242d6d2c7e606a2d   # keep identical to the SHA after @ above
       install: "pip install -r requirements-dev.txt"
       label: review
     secrets: inherit
