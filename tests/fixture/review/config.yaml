@@ -61,7 +61,7 @@ reviewers:
   # login: two projects sharing one would invalidate each other's refresh token.
   gpt:
     provider: codex
-    model: gpt-6.1-sol             # GPT-6.2 Sol was refused on a ChatGPT login, 20 Dec 2026 (docs/release-notes.md)
+    model: gpt-6.1-sol             # GPT-6.2 Sol was refused with Codex CLI 0.164.0, 20 Dec 2026 (docs/release-notes.md)
     reasoning_effort: high
     cli_version: 0.164.0          # keep in step with the workflows' codex-version input
     secret: CODEX_AUTH_JSON

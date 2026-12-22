@@ -1,22 +1,29 @@
 # Unreleased
 
-## GPT-6.2 Sol was refused on a ChatGPT login: template back on GPT-6.1 Sol
+## GPT-6.2 Sol: refused with Codex CLI 0.164.0, template back on GPT-6.1 Sol
 
 The template's normal `gpt` reviewer goes back to `gpt-6.1-sol`, the previous known-good model, as the migration
 notes below prescribe when the new model can't run. The test fixture and the two tests that checked the model follow.
 
 The evidence is one manual run. On 20 Dec 2026, `codex exec -m gpt-6.2-sol` with Codex CLI 0.164.0 on a ChatGPT
 login returned HTTP 400 `model_not_in_accessible_catalog`: "not supported when using Codex with a ChatGPT account".
-The error named the account type, not the CLI version. Every project runs the `gpt` reviewer on a ChatGPT login
-(`CODEX_AUTH_JSON`), so a copy of the #18 template would select 6.2 Sol, and its reviews could fail if that
-project's login received the same refusal.
+The #18 template selected `gpt-6.2-sol` for ChatGPT-authenticated reviews (`CODEX_AUTH_JSON`) and installed Codex
+CLI 0.164.0 by default. The 20 Dec manual run received the catalog refusal with that version.
 
-- This single observation does not establish that any consumer's review failed.
+**Correction (added after merge).** The error text mentions a ChatGPT account, but the account type is not shown to
+be the cause. On 18 Dec 2026 another project's hosted `gpt` review completed with `gpt-6.2-sol` on a ChatGPT login
+with Codex CLI 0.166.0. The two observations differ in CLI version, date, login and harness, so the cause of the
+refusal is unproven; the CLI version is one candidate. Note that the CLI a review actually installs is the caller's
+`codex-version` workflow input (default 0.164.0); `reviewers.gpt.cli_version` in the config records it but does
+not select it.
+
+- The 20 Dec refusal does not establish that any consumer's review failed.
 - Reasoning effort, CLI pin, secret, budgets and workflows are unchanged. No harness pin needs to move.
 - `gpt-astra` (`gpt-6.2-astra`) stays disabled. Its access is untested, and the context validation in the migration
   notes below still applies before enabling it.
 - Each environment keeps its own compatibility gate: revisit 6.2 Sol only after a run on the project's own ChatGPT
-  login succeeds. Don't substitute an API key, a paid provider or another model to get there.
+  login, with the CLI version it will actually install, succeeds. Don't substitute an API key, a paid provider or
+  another model to get there.
 
 ## Codex input limit: fit the request, flag partial coverage
 
@@ -49,8 +56,8 @@ move their harness pin. A lower project cap (as in agentic-harness-notes #49) re
 
 ## GPT-6.2 reviewer template migration
 
-> **Superseded.** The template's normal `gpt` reviewer is back on `gpt-6.1-sol`: GPT-6.2 Sol was refused on a ChatGPT
-> login on 20 Dec 2026 ([rollback note](#gpt-62-sol-was-refused-on-a-chatgpt-login-template-back-on-gpt-61-sol)). This section is kept as history. Its consumer
+> **Superseded.** The template's normal `gpt` reviewer is back on `gpt-6.1-sol`: GPT-6.2 Sol was refused with Codex CLI
+> 0.164.0 on 20 Dec 2026 ([rollback note](#gpt-62-sol-refused-with-codex-cli-01640-template-back-on-gpt-61-sol)). This section is kept as history. Its consumer
 > rollout is historical: don't start a 6.2 Sol migration from it. The Astra activation blocker still applies.
 
 The template's normal `gpt` reviewer pinned `gpt-6.2-sol` from #18 until the rollback, retaining high reasoning
@@ -101,7 +108,7 @@ These API specifications do not establish subscription CLI defaults or availabil
 
 ### Consumer rollout (separate project changes; historical)
 
-_Historical: superseded by the [rollback note](#gpt-62-sol-was-refused-on-a-chatgpt-login-template-back-on-gpt-61-sol). Kept as written for #18._
+_Historical: superseded by the [rollback note](#gpt-62-sol-refused-with-codex-cli-01640-template-back-on-gpt-61-sol). Kept as written for #18._
 
 This changes templates, not any existing consumer's trusted-main configuration.
 The harness implementation (`review_harness/`) and workflows are unchanged by this
