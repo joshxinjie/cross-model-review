@@ -912,6 +912,8 @@ if args[0] == "sandbox":                                      # the harness's ch
     if mode == "no-sandbox":
         sys.exit("bwrap: setting up uid map: Permission denied")
     word = {"readable": "READABLE", "unclear": "UNCLEAR"}.get(mode, "HIDDEN")
+    if mode == "no-machine-rule" and ":workspace" in args:
+        word = "READABLE"
     if mode == "readable-with-login" and real:                # a workspace's rules, loaded with the real login
         word = "READABLE"
     print("\n".join(["HIDDEN" if mode == "no-control" else "READABLE"] + [word] * len(files)))
@@ -924,6 +926,7 @@ open(os.path.join(home, "seen_prompt.txt"), "w").write(prompt)
 def ev(e): print(json.dumps(e), flush=True)
 ev({"type": "thread.started", "thread_id": "t1"})
 if mode == "profile-replaced":
+    open(args[args.index("-o") + 1], "w").write('{"summary": "from the wrong sandbox"}')
     ev({"type": "item.completed", "item": {"id": "i0", "type": "error", "message": "Configured value for "
         "`permission_profile` is disallowed by requirements; falling back from `harness` to required value `:workspace`."}})
 ev({"type": "turn.started"})
@@ -1022,7 +1025,7 @@ def test_codex_review_end_to_end_with_refresh_and_scrubbing(tmp_path):
 
 def test_codex_sandbox_profile_hides_the_login(tmp_path):
     home, work, tmp, out = (tmp_path / n for n in ("home", "work", "tmp", "refreshed \"é\".json"))
-    cfg = tomllib.loads(CX.sandbox_config(home, work, tmp, (str(out),)))
+    cfg = tomllib.loads(CX.sandbox_config((home, str(out)), work, tmp))
     assert cfg["default_permissions"] == "harness" and cfg["cli_auth_credentials_store"] == "file"
     profile = cfg["permissions"]["harness"]
     assert profile["network"] == {"enabled": False}
@@ -1055,6 +1058,73 @@ def test_codex_stops_if_its_session_reports_another_sandbox_profile(tmp_path):
                          binary=fake_codex(tmp_path, "profile-replaced"), environ=codex_env_for(tmp_path))
     with pytest.raises(RuntimeError, match="administrator's rules replaced the harness's sandbox profile"):
         p.complete("s", [{"role": "user", "content": "u"}], 10)
+
+
+def test_codex_login_folder_must_be_denied_whatever_the_profile(tmp_path, monkeypatch):
+    login = tmp_path / "codex-login"
+    (login / "saved").mkdir(parents=True)
+    env = codex_env_for(tmp_path, CODEX_LOGIN_DIR=str(login), CODEX_AUTH_OUT=str(login / "saved" / "refreshed.json"))
+    calls, denied = [], []
+    real, real_config = CX.CodexProvider._check_login_is_hidden, CX.sandbox_config
+    monkeypatch.setattr(CX, "sandbox_config", lambda d, *a: (denied.append(d), real_config(d, *a))[1])
+
+    def spy(self, files, *a, profile=CX.PROFILE):
+        calls.append((profile, files[0] == str(login / "home" / "auth.json")))
+        return real(self, files, *a, profile=profile)
+    monkeypatch.setattr(CX.CodexProvider, "_check_login_is_hidden", spy)
+    p = CX.CodexProvider(CFG["reviewers"]["gpt"], cwd=ROOT, work_dir=tmp_path, binary=fake_codex(tmp_path), environ=env)
+    p.complete("s", [{"role": "user", "content": "u"}], 10)
+    assert calls == [("harness", True), (":workspace", True), ("harness", True)]
+    assert denied == [(login / "home" / "auth.json", login / "saved")]   # the same paths as the machine's rules
+    assert not (login / "home").exists()                              # deleted after the run
+    p = CX.CodexProvider(CFG["reviewers"]["gpt"], cwd=ROOT, work_dir=tmp_path,
+                         binary=fake_codex(tmp_path, "no-machine-rule"), environ=env)
+    p._run = lambda *a, **k: pytest.fail("Codex was started")
+    with pytest.raises(RuntimeError, match="could read the ChatGPT login"):
+        p.complete("s", [{"role": "user", "content": "u"}], 10)
+
+
+def test_sandbox_checks_count_against_the_time_budget(tmp_path, monkeypatch):
+    p = CX.CodexProvider(CFG["reviewers"]["gpt"], cwd=ROOT, work_dir=tmp_path, binary=fake_codex(tmp_path),
+                         environ=codex_env_for(tmp_path))
+    now, given = [1000.0], []
+    monkeypatch.setattr(CX.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(CX.CodexProvider, "_check_login_is_hidden", lambda self, *a, **k: now.__setitem__(0, now[0] + 50))
+
+    def run(self, cmd, prompt, env, current_secrets, cwd, budget):
+        given.append(budget)
+        raise RuntimeError("started")
+    monkeypatch.setattr(CX.CodexProvider, "_run", run)
+    p.timeout = 300
+    with pytest.raises(RuntimeError, match="started"):
+        p.complete("s", [{"role": "user", "content": "u"}], 10)
+    p.timeout, p.deadline = 90, None
+    with pytest.raises(RuntimeError, match="no time is left"):
+        p.complete("s", [{"role": "user", "content": "u"}], 10)
+    assert given == [200]                                             # 300 less two checks; the second run never starts
+
+
+@pytest.mark.parametrize("workflow", ["review.yml", "respond.yml"])
+def test_workflow_denies_the_login_folder_machine_wide(workflow, tmp_path):
+    wf = (REPO / ".github" / "workflows" / workflow).read_text()
+    assert "CODEX_AUTH_OUT: ${{ runner.temp }}/codex-login/saved/refreshed.json" in wf
+    assert 'f="$RUNNER_TEMP/codex-login/saved/refreshed.json"' in wf and "codex_auth_refreshed" not in wf
+    start = wf.index('          login="$RUNNER_TEMP/codex-login"')
+    assert wf.index("codex sandbox -c") < start                       # the early check needs the login file not to be denied yet
+    part = wf[start: wf.index('          echo "CODEX_LOGIN_DIR=$login"')] + 'echo "CODEX_LOGIN_DIR=$login" >> "$GITHUB_ENV"\n'
+    rules, env_file = tmp_path / "etc" / "requirements.toml", tmp_path / "env"
+    script = "set -e\nsudo() { \"$@\"; }\n" + part.replace("/etc/codex/requirements.toml", str(rules))
+
+    def run():
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                              env={"PATH": os.environ["PATH"], "RUNNER_TEMP": str(tmp_path), "GITHUB_ENV": str(env_file)})
+    assert run().returncode == 0 and run().returncode == 0             # a second run on the same machine is fine
+    login = tmp_path / "codex-login"
+    assert tomllib.loads(rules.read_text()) == {"permissions": {"filesystem": {"deny_read": [str(login / "home" / "auth.json"), str(login / "saved")]}}}
+    assert login.stat().st_mode & 0o777 == 0o700 and f"CODEX_LOGIN_DIR={login}" in env_file.read_text()
+    rules.write_text("someone else's rules")
+    r = run()
+    assert r.returncode == 1 and "::error::" in r.stdout and rules.read_text() == "someone else's rules"
 
 
 def test_sandbox_check_script_tells_a_denial_from_other_errors(tmp_path):
@@ -1093,7 +1163,7 @@ def test_codex_retry_also_hides_the_login_refreshed_by_the_first_attempt(tmp_pat
     checked = []
     real = CX.CodexProvider._check_login_is_hidden
     monkeypatch.setattr(CX.CodexProvider, "_check_login_is_hidden",
-                        lambda self, files, *a: (checked.append(files), real(self, files, *a))[1])
+                        lambda self, files, *a, **k: (checked.append(files), real(self, files, *a, **k))[1])
     p = CX.CodexProvider(CFG["reviewers"]["gpt"], cwd=ROOT, work_dir=tmp_path, binary=fake_codex(tmp_path),
                          environ=codex_env_for(tmp_path))
     for _ in range(2):

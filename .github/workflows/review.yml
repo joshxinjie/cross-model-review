@@ -237,6 +237,18 @@ jobs:
           else
             echo "::warning::Codex's sandbox could not start, so the GPT review will stop before it gets the ChatGPT login"
           fi
+          # Keep every copy of the ChatGPT login at a fixed path, and deny those paths to all sandboxed commands in this
+          # machine's own Codex rules. Those hold even if a ChatGPT workspace's rules replace the harness's profile.
+          login="$RUNNER_TEMP/codex-login"
+          rules=/etc/codex/requirements.toml
+          install -d -m 700 "$login" "$login/saved"
+          printf '[permissions.filesystem]\ndeny_read = ["%s", "%s"]\n' "$login/home/auth.json" "$login/saved" > "$RUNNER_TEMP/codex-rules.toml"
+          if [ -s "$rules" ] && ! cmp -s "$rules" "$RUNNER_TEMP/codex-rules.toml"; then
+            echo "::error::$rules already exists on this runner, so the harness won't replace it. Codex was not started."
+            exit 1
+          fi
+          sudo install -D -m 644 "$RUNNER_TEMP/codex-rules.toml" "$rules"
+          echo "CODEX_LOGIN_DIR=$login" >> "$GITHUB_ENV"
 
       - name: Hand the progress-comment token to the harness in a file
         # The harness reads and deletes this file before it starts the reviewer, so the reviewer (which can read
@@ -256,7 +268,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ needs.gate.outputs.provider == 'claude-code' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           CODEX_AUTH_JSON: ${{ needs.gate.outputs.provider == 'codex' && secrets.CODEX_AUTH_JSON || '' }}
-          CODEX_AUTH_OUT: ${{ runner.temp }}/codex_auth_refreshed.json  # written only if Codex refreshed it
+          CODEX_AUTH_OUT: ${{ runner.temp }}/codex-login/saved/refreshed.json  # written only if Codex refreshed it
           ANTHROPIC_API_KEY: ${{ needs.gate.outputs.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
           SCOPE: ${{ needs.gate.outputs.scope }}
           PR: ${{ needs.gate.outputs.pr }}
@@ -301,7 +313,7 @@ jobs:
           PR: ${{ needs.gate.outputs.pr }}
           POST_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          f="$RUNNER_TEMP/codex_auth_refreshed.json"
+          f="$RUNNER_TEMP/codex-login/saved/refreshed.json"
           [ -s "$f" ] || { echo "Codex login unchanged"; exit 0; }
           python3 -P - "$f" <<'PY'
           import json, sys

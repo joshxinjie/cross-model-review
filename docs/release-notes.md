@@ -9,22 +9,26 @@ and the model's reply could carry it into the posted review; the harness only re
 Codex also loaded `.codex/config.toml` from the checkout. A PR could add one that starts an MCP server. Codex runs that
 command **outside** its sandbox, with the network on and the login readable, so no model reply was needed.
 
-Codex now runs under a permission profile instead of its `workspace-write` mode. Sandboxed commands can't read
-`CODEX_HOME`, or a refreshed login waiting to be saved. The network stays off, `.git` stays read-only, and the work
+Two separate rules now hide the login, and a refreshed copy waiting to be saved, from sandboxed commands. The harness
+runs Codex under its own permission profile instead of `workspace-write` mode. The workflow also denies the same files in
+the runner's machine-wide Codex rules (`/etc/codex/requirements.toml`), which hold even if another profile is used. The network stays off, `.git` stays read-only, and the work
 copy and temporary folders stay writable. Commands get an empty `HOME` of their own, outside the checkout. The
 checkout is marked untrusted, so Codex ignores its `.codex/` settings, hooks and command rules.
 
 Before each run the harness checks this from inside the sandbox, with a placeholder and then with the real login. The
 second check matters for ChatGPT Business, Enterprise and Edu workspaces, whose administrators' rules load only with
-the login and can replace the harness's profile. Both run only the harness's own command, before any PR command. Codex
+the login and can replace the harness's profile. A check with a different profile shows that the machine-wide rule works by itself.
+All of them run only the harness's own command, before any PR command, and count towards the review's time limit. Codex
 starts only if the check finished, could read a control file, and got a permission error on every protected file. The
-harness also stops Codex if it reports that its profile was replaced.
+harness also stops Codex, and discards any answer, if Codex reports that its profile was replaced.
 
 - **Who is affected:** every project with a Codex reviewer or author, until it moves its pin.
 - **What a project changes:** only the pin: the SHA after `uses: …@` and `harness-ref`, in each caller. A project that
   relies on its own `.codex/` settings during reviews loses them there.
 - **New way to fail:** if the sandbox can't start, or the Codex CLI is too old for permission profiles, the run stops
   with an explanation. It also stops if an administrator's rules don't allow the profile. Before, GPT reviewed without running commands. Tested with Codex CLI 0.164.0 and 0.166.0.
+- **Self-hosted runners:** the step needs `sudo`, and leaves its rules file in `/etc/codex`. If different rules are
+  already there, the job stops rather than replacing them.
 - **How it was tested:** the real CLI, with a synthetic login and a local stand-in for the model. A live review on a
   real login, a workspace with administrator rules, and a GitHub-hosted runner have not been tried yet.
 - **Not fixed here:** Claude reviewers are unchanged. The `install` command still runs outside any sandbox on the
