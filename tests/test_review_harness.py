@@ -905,12 +905,17 @@ args = sys.argv[1:]
 home = os.environ["CODEX_HOME"]
 mode = "MODE_PLACEHOLDER"
 if args[0] == "sandbox":                                      # the harness's check, before the login is written
-    files = args[args.index("sh", args.index("-c")) + 1:]
-    assert open(os.path.join(home, "auth.json")).read() == "placeholder"
+    assert "--include-managed-config" in args                 # the same rules as `codex exec`
+    control, *files = args[args.index("sh", args.index("-c")) + 1:]
+    assert open(control).read() == "readable" and all(os.path.exists(f) for f in files)
+    real = open(os.path.join(home, "auth.json")).read() != "placeholder"
     if mode == "no-sandbox":
         sys.exit("bwrap: setting up uid map: Permission denied")
-    print("\n".join(["READABLE" if mode == "readable" else "HIDDEN"] * len(files)))
-    sys.exit(0)
+    word = {"readable": "READABLE", "unclear": "UNCLEAR"}.get(mode, "HIDDEN")
+    if mode == "readable-with-login" and real:                # a workspace's rules, loaded with the real login
+        word = "READABLE"
+    print("\n".join(["HIDDEN" if mode == "no-control" else "READABLE"] + [word] * len(files)))
+    sys.exit(3 if mode == "fails-after-output" else 0)
 auth = json.load(open(os.path.join(home, "auth.json")))
 open(os.path.join(home, "seen_args.json"), "w").write(json.dumps(args))
 open(os.path.join(home, "seen_env.json"), "w").write(json.dumps(sorted(os.environ)))
@@ -918,6 +923,9 @@ prompt = "" if mode == "early" else sys.stdin.read()
 open(os.path.join(home, "seen_prompt.txt"), "w").write(prompt)
 def ev(e): print(json.dumps(e), flush=True)
 ev({"type": "thread.started", "thread_id": "t1"})
+if mode == "profile-replaced":
+    ev({"type": "item.completed", "item": {"id": "i0", "type": "error", "message": "Configured value for "
+        "`permission_profile` is disallowed by requirements; falling back from `harness` to required value `:workspace`."}})
 ev({"type": "turn.started"})
 if mode == "401":
     ev({"type": "error", "message": "Reconnecting... 1/5"})
@@ -1014,26 +1022,71 @@ def test_codex_review_end_to_end_with_refresh_and_scrubbing(tmp_path):
 
 def test_codex_sandbox_profile_hides_the_login(tmp_path):
     home, work, tmp, out = (tmp_path / n for n in ("home", "work", "tmp", "refreshed \"é\".json"))
-    cfg = tomllib.loads(CX.sandbox_config(home, work, tmp, (str(tmp),), (str(out),)))
+    cfg = tomllib.loads(CX.sandbox_config(home, work, tmp, (str(out),)))
     assert cfg["default_permissions"] == "harness" and cfg["cli_auth_credentials_store"] == "file"
     profile = cfg["permissions"]["harness"]
     assert profile["network"] == {"enabled": False}
     assert profile["filesystem"] == {":root": "read", "/tmp": "write", str(work): "write", str(tmp): "write",
                                      str(work / ".git"): "read", str(home): "deny", str(out): "deny"}
     assert cfg["shell_environment_policy"]["set"] == {"HOME": str(tmp / "home")}   # Codex's own home is hidden
+    assert cfg["projects"] == {str(work): {"trust_level": "untrusted"}}      # a PR's .codex/config.toml is ignored
 
 
-@pytest.mark.parametrize("mode,why", [("readable", "could read the ChatGPT login"),
-                                      ("no-sandbox", "could not confirm that its sandbox hides .*uid map")])
-def test_codex_never_gets_the_login_unless_its_sandbox_hides_it(tmp_path, mode, why):
-    """The fake CLI also asserts that only a placeholder is on disk while the check runs."""
+@pytest.mark.parametrize("mode,why,login_written", [
+    ("readable", "could read the ChatGPT login", False),
+    ("no-sandbox", "could not confirm that its sandbox hides .*uid map", False),
+    ("fails-after-output", "could not confirm", False),               # the right words, but a failed check
+    ("unclear", "could not confirm", False),                          # a read error that isn't a denial
+    ("no-control", "could not confirm", False),                       # nothing is readable: the check proves nothing
+    ("readable-with-login", "could read the ChatGPT login.*administrator", True)])
+def test_codex_does_not_start_unless_its_sandbox_hides_the_login(tmp_path, mode, why, login_written):
     p = CX.CodexProvider(CFG["reviewers"]["gpt"], cwd=ROOT, work_dir=tmp_path, binary=fake_codex(tmp_path, mode),
                          environ=codex_env_for(tmp_path))
-    started = []
+    started, saved = [], []
     p._run = lambda *a, **k: started.append(1)
+    p._save_refreshed = lambda *a: saved.append(1) or ""
     with pytest.raises(RuntimeError, match=why):
         p.complete("s", [{"role": "user", "content": "u"}], 10)
-    assert started == []
+    assert started == [] and bool(saved) is login_written             # a login refreshed by the check is still saved
+
+
+def test_codex_stops_if_its_session_reports_another_sandbox_profile(tmp_path):
+    p = CX.CodexProvider(CFG["reviewers"]["gpt"], cwd=ROOT, work_dir=tmp_path,
+                         binary=fake_codex(tmp_path, "profile-replaced"), environ=codex_env_for(tmp_path))
+    with pytest.raises(RuntimeError, match="administrator's rules replaced the harness's sandbox profile"):
+        p.complete("s", [{"role": "user", "content": "u"}], 10)
+
+
+def test_sandbox_check_script_tells_a_denial_from_other_errors(tmp_path):
+    (tmp_path / "ok").write_text("x")
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "cat").write_text('#!/bin/sh\ncase "$1" in *denied) echo "cat: $1: Permission denied" >&2; exit 1;; esac\n'
+                              'exec /bin/cat "$1"\n')
+    (fake / "cat").chmod(0o755)
+    files = [str(tmp_path / n) for n in ("ok", "denied", "missing")]
+    r = subprocess.run(["sh", "-c", CX.SANDBOX_CHECK, "sh", *files], capture_output=True, text=True,
+                       env={"PATH": f"{fake}:{os.environ['PATH']}"})
+    assert r.stdout.split() == ["READABLE", "HIDDEN", "UNCLEAR"]
+
+
+def test_codex_home_and_temp_folder_hold_nothing_from_the_pr(tmp_path, monkeypatch):
+    work = tmp_path / "pr"
+    (work / ".tmp" / "home").mkdir(parents=True)
+    (work / ".tmp" / "home" / ".bashrc").write_text("echo from the PR")
+    seen = {}
+
+    def run(self, cmd, prompt, env, current_secrets, cwd, budget):
+        cfg = tomllib.loads((Path(env["CODEX_HOME"]) / "config.toml").read_text())
+        home = Path(cfg["shell_environment_policy"]["set"]["HOME"])
+        seen.update(home=home, files=list(home.iterdir()), cwd=cwd, tmp=Path(env["TMPDIR"]))
+        raise RuntimeError("seen")
+    monkeypatch.setattr(CX.CodexProvider, "_run", run)
+    p = CX.CodexProvider(CFG["reviewers"]["gpt"], cwd=ROOT, work_dir=work, binary=fake_codex(tmp_path),
+                         environ=codex_env_for(tmp_path))
+    with pytest.raises(RuntimeError, match="seen"):
+        p.complete("s", [{"role": "user", "content": "u"}], 10)
+    assert seen["files"] == [] and seen["cwd"].resolve() not in [*seen["home"].parents, *seen["tmp"].resolve().parents]
 
 
 def test_codex_retry_also_hides_the_login_refreshed_by_the_first_attempt(tmp_path, monkeypatch):
@@ -1045,7 +1098,8 @@ def test_codex_retry_also_hides_the_login_refreshed_by_the_first_attempt(tmp_pat
                          environ=codex_env_for(tmp_path))
     for _ in range(2):
         p.complete("s", [{"role": "user", "content": "u"}], 10)
-    assert len(checked[0]) == 1 and checked[1][1:] == (str(tmp_path / "refreshed.json"),)
+    assert [len(c) for c in checked] == [1, 1, 2, 2]                  # twice per attempt: placeholder, then login
+    assert {c[1] for c in checked[2:]} == {str(tmp_path / "refreshed.json")}
 
 
 def test_codex_environment_and_prompt(tmp_path, monkeypatch):
@@ -1064,7 +1118,7 @@ def test_codex_environment_and_prompt(tmp_path, monkeypatch):
     assert env["CODEX_HOME"] == env["HOME"] and env["PYTHONDONTWRITEBYTECODE"] == "1"
     assert seen["prompt"].startswith("# Instructions\n\nREVIEW RULES") and "disposable copy" in seen["prompt"]
     work = seen["cmd"][seen["cmd"].index("-C") + 1]                    # a copy, not the checkout itself
-    assert work != str(tmp_path) and str(seen["cwd"]) == work and env["TMPDIR"] == work + "/.tmp"
+    assert work != str(tmp_path) and str(seen["cwd"]) == work and not env["TMPDIR"].startswith(work + "/")
     assert not Path(work).exists()                                    # thrown away after the run
 
 
@@ -1097,7 +1151,7 @@ def test_gpt_reviewer_config_and_workflow_agree():
 def test_timeout_kills_the_launcher_and_its_child(tmp_path):
     """npm launchers start the real CLI as a child; a timeout must stop both, or the output pipe never closes."""
     launcher = tmp_path / "launcher.sh"
-    launcher.write_text("#!/bin/sh\n[ \"$1\" = sandbox ] && echo HIDDEN && exit\nsleep 300 &\nwait\n")             # child keeps stdout open
+    launcher.write_text("#!/bin/sh\n[ \"$1\" = sandbox ] && echo READABLE HIDDEN && exit\nsleep 300 &\nwait\n")             # child keeps stdout open
     launcher.chmod(0o755)
     p = CX.CodexProvider(CFG["reviewers"]["gpt"], cwd=ROOT, work_dir=tmp_path, binary=str(launcher),
                          environ={"PATH": os.environ["PATH"], "CODEX_AUTH_JSON": json.dumps(AUTH)})
@@ -1147,12 +1201,11 @@ def test_workspace_copy_has_no_git_credential(tmp_path):                        
     parent = tmp_path / "copy-parent"
     parent.mkdir()
     work = CX.make_workspace(src, parent)
-    assert (work / "a.py").exists() and (work / ".tmp").is_dir()
+    assert (work / "a.py").exists()
     assert "extraheader" not in (work / ".git" / "config").read_text()
     assert "extraheader" in (src / ".git" / "config").read_text()      # the original is untouched
-    (work / ".tmp" / "pytest-1").mkdir()
     status = subprocess.run(["git", "-C", str(work), "status", "--porcelain"], capture_output=True, text=True).stdout
-    assert ".tmp" not in status                                         # PR87-2-F7
+    assert status == "?? a.py\n"                          # PR87-2-F7: nothing of the harness's in the copy
 
 
 def test_early_cli_exit_reports_its_stderr_not_a_broken_pipe(tmp_path):      # PR87-F4
@@ -1291,7 +1344,7 @@ def test_codex_output_cap_without_a_lower_effort_is_explained(tmp_path):
 
 def test_codex_time_budget_is_shared_by_the_retry(tmp_path):                        # PR87-4-F3
     launcher = tmp_path / "hang.sh"
-    launcher.write_text("#!/bin/sh\n[ \"$1\" = sandbox ] && echo HIDDEN && exit\nsleep 300 &\nwait\n")
+    launcher.write_text("#!/bin/sh\n[ \"$1\" = sandbox ] && echo READABLE HIDDEN && exit\nsleep 300 &\nwait\n")
     launcher.chmod(0o755)
     p = CX.CodexProvider(CFG["reviewers"]["gpt"], cwd=ROOT, work_dir=tmp_path, binary=str(launcher),
                          environ={"PATH": os.environ["PATH"], "CODEX_AUTH_JSON": json.dumps(AUTH)})
