@@ -231,7 +231,7 @@ jobs:
           probe="$RUNNER_TEMP/sandbox-probe"
           mkdir -p "$probe" && cd "$probe"
           if codex sandbox -c 'sandbox_mode="workspace-write"' -c sandbox_workspace_write.network_access=false \
-               -- python -c 'open("probe.txt", "w").write("ok"); print("Codex sandbox OK: commands and writes work")'; then
+               -- python -P -c 'open("probe.txt", "w").write("ok"); print("Codex sandbox OK: commands and writes work")'; then
             :
           else
             echo "::warning::Codex's sandbox could not start, so GPT will review without running commands or tests"

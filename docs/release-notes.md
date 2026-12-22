@@ -6,14 +6,15 @@
 (`review_harness.run`, `review_harness.post`) from the PR's checkout. So a PR that added a top-level `review_harness/`
 folder would have run its own code instead of the pinned harness: the review step holds the reviewer's credential,
 and the posting step holds the GitHub token. A stray `json.py` could do the same in the small login-masking scripts.
-Both reusable workflows now start every harness command and inline script with `python -P`, which leaves the
-current folder off the import path. The Codex sandbox probe (`python -c`, no imports, inside the sandbox) is the only
-exception. Tests check every call and show a shadow `review_harness/` being ignored.
+Both reusable workflows now start every Python command with `python -P`, which removes the implicit
+current-directory entry from the import path. Paths set explicitly, such as `PYTHONPATH` (the pinned harness), still
+apply. Tests check every call and show a shadow `review_harness/` being ignored.
 
-- **Who is affected:** every project, once it moves its pin to this commit. Until then, a PR there that adds a
-  top-level `review_harness/` folder can still run code with those credentials.
-- **What a project changes:** only its pin (both SHAs). The `python-version` input must be 3.11 or later (the
-  default is 3.12); on an older Python, `-P` is an unknown option and the job fails rather than running unsafely.
+- **Who is affected:** every project pinned to an earlier commit, until it moves its pin.
+- **What a project changes:** the fix is in the reusable workflows, so the SHA after `uses: …@` is what brings it in.
+  Update it together with `harness-ref` in each caller: four SHAs for a project that uses both `review.yml` and
+  `respond.yml`. A caller that sets `python-version` below 3.11 must raise it too (the default is 3.12); on an older
+  Python, `-P` is an unknown option and the job fails rather than running unsafely.
 - **Not fixed here:** the `install` command and, for agentic reviewers, the PR's tests still run on the same runner
   that later holds the credentials. Moving them to a job without credentials is a separate design decision.
 

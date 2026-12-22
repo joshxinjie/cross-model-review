@@ -2199,20 +2199,22 @@ def test_codex_stops_when_the_token_budget_already_truncated_required_context(tm
     assert claude.calls
 
 
+def python_calls_without_safe_path(text: str) -> list[str]:
+    """Every `python`/`python3` command in a workflow whose first option is not -P."""
+    calls = re.findall(r"(?<![\w./-])python3?[ \t]+[^\s`]+", text)
+    return [c for c in calls if c.split()[1] != "-P"]
+
+
 @pytest.mark.parametrize("workflow", ["review.yml", "respond.yml"])
 def test_workflows_run_python_with_a_safe_import_path(workflow):
     """`python -m` puts the current folder ahead of PYTHONPATH. The review job runs in the PR's checkout, so a PR
     that adds a top-level review_harness/ (or json.py) would run its own code with the reviewer's credential or the
-    posting token. Every Python the workflows start runs with -P, except the Codex sandbox probe, which imports
-    nothing and runs inside the sandbox."""
-    import re
+    posting token. Every Python the workflows start runs with -P, with no exceptions."""
     wf = (REPO / ".github" / "workflows" / workflow).read_text()
-    calls = re.findall(r"(?<![\w./-])(python3?)[ \t]+(\S+)", wf)
-    assert calls
-    unsafe = [c for c in calls if c[1].rstrip("`") != "-P" and not (c[1] == "-c" and "probe.txt" in wf)]
-    assert not unsafe, f"{workflow}: python without -P: {unsafe}"
-    assert wf.count("python -c ") == 1          # the only exemption: the sandbox probe
-    assert "-P -m review_harness" in wf
+    assert "python -P -m review_harness" in wf
+    assert python_calls_without_safe_path(wf) == []
+    for unsafe in ("python3 -c 'pass'", "python -m review_harness.gate", "python3 - \"$f\" <<'PY'"):
+        assert python_calls_without_safe_path(f"{wf}\n          {unsafe}\n"), unsafe     # the check catches it
 
 
 def test_safe_import_path_ignores_a_shadow_harness_in_the_checkout(tmp_path):
@@ -2221,6 +2223,7 @@ def test_safe_import_path_ignores_a_shadow_harness_in_the_checkout(tmp_path):
     shadow.mkdir()
     (shadow / "__init__.py").write_text("raise SystemExit('SHADOW HARNESS RAN')\n")
     env = dict(os.environ, PYTHONPATH=str(REPO))
+    env.pop("PYTHONSAFEPATH", None)          # it does what -P does, so the control case would prove nothing
     unsafe = subprocess.run([sys.executable, "-m", "review_harness.minutes", "--help"], cwd=tmp_path, env=env,
                             capture_output=True, text=True)
     assert "SHADOW HARNESS RAN" in unsafe.stderr          # the hole this guards against
