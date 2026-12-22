@@ -46,6 +46,8 @@ jobs:
     uses: joshxinjie/cross-model-review/.github/workflows/review.yml@01f3cf8481b6066555f5f865242d6d2c7e606a2d   # pin: same full SHA as harness-ref
     with:
       harness-ref: 01f3cf8481b6066555f5f865242d6d2c7e606a2d   # keep identical to the SHA after @ above
-      install: "pip install -r requirements-dev.txt"
+      # A fixed list, not the PR's requirements-dev.txt: this step runs outside any sandbox, on the runner that later
+      # holds the credentials, so a PR must not choose what it installs. Keep in step with requirements-dev.txt.
+      install: "pip install pyyaml requests pytest"
       label: review
     secrets: inherit

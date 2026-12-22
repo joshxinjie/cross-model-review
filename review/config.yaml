@@ -30,25 +30,27 @@ authors:
     reasoning_effort: high
     secret: CODEX_AUTH_JSON
     instructions: review/RESPOND.md
-    default_reviewer: opus     # needs CLAUDE_CODE_OAUTH_TOKEN in this repo; without it, codex/ PRs aren't reviewed here
+    default_reviewer: opus     # off below, so `/review` declines codex/ PRs here; they are reviewed by hand
 default_author: claude
 
 default_reviewer: gpt          # project reviews: different family from default_author (Claude)
 
 reviewers:
+  # The Claude reviewers are off in this repo: they run a PR's tests outside a sandbox, with the network on, from a
+  # process that holds their login. Turn them on only once PR code runs in a job without credentials.
   # Claude Code on a Claude subscription token (`claude setup-token`). Reads files, runs the tests, searches the web
   # (no page fetching); never edits.
   fable:
     provider: claude-code
     model: claude-fable-5-1
     secret: CLAUDE_CODE_OAUTH_TOKEN
-    enabled: true
+    enabled: false
   # Claude Opus: reviews work built by Codex (all Claude-family reviewers are refused on Claude work).
   opus:
     provider: claude-code
     model: claude-opus-5-5
     secret: CLAUDE_CODE_OAUTH_TOKEN
-    enabled: true
+    enabled: false
   # The same model through the Claude API (paid credits). Enable if a Console API key is added.
   fable-api:
     provider: anthropic
