@@ -221,14 +221,15 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-          # Check with the review's own sandbox settings: an author that cannot run commands cannot test its fixes.
+          # An early check that the sandbox starts. The harness then checks its own, stricter settings (they also hide the
+          # ChatGPT login) and stops if it can't confirm them.
           probe="$RUNNER_TEMP/sandbox-probe"
           mkdir -p "$probe" && cd "$probe"
           if codex sandbox -c 'sandbox_mode="workspace-write"' -c sandbox_workspace_write.network_access=false \
                -- python -P -c 'open("probe.txt", "w").write("ok"); print("Codex sandbox OK: commands and writes work")'; then
             :
           else
-            echo "::warning::Codex's sandbox could not start, so Codex cannot run the tests or apply fixes"
+            echo "::warning::Codex's sandbox could not start, so the answer will stop before Codex gets the ChatGPT login"
           fi
 
 

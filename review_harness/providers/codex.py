@@ -8,13 +8,16 @@ OpenAI documents this as an advanced path for trusted private repos ("CI/CD auth
 ci-cd-auth, which redirects to learn.chatgpt.com/docs/auth/ci-cd-auth; also "Non-interactive mode": seed auth.json from
 secure storage, let Codex refresh it on the runner, persist the updated file between runs).
 
-The reviewer works in a disposable copy of the checkout, in Codex's workspace-write sandbox with the network off: it
+The reviewer works in a disposable copy of the checkout, in Codex's sandbox with the network off: it
 can read files and run the tests (which need a writable temp folder), and anything it writes is thrown away with the
 copy. It never asks for approval. It does not load AGENTS.md project docs (a PR could otherwise instruct its own
 reviewer), and its web search is limited to OpenAI's cached index (no live page visits), matching the Claude
 reviewer's search-but-no-fetch rule in REVIEW.md. Its environment holds no GitHub token, Claude token or API key; the workflow also
-keeps those out of the review step and removes the git credential before it (Codex can read any file the runner
-user can, including other processes' environments). As the author (mode "respond", `/respond` on Codex-built PRs) it instead edits the PR's checkout in place, with no
+keeps those out of the review step and removes the git credential before it (sandboxed commands can read most files the
+runner user can). The exception is the login itself: a permission profile (`sandbox_config`) denies them CODEX_HOME and
+a refreshed login left by an earlier attempt, so a PR's tests can't read it and have it quoted in the posted review.
+Every run checks that with a placeholder before the real login is written, and stops if it can't confirm it.
+As the author (mode "respond", `/respond` on Codex-built PRs) it instead edits the PR's checkout in place, with no
 web search; .git stays read-only in the sandbox, so it cannot commit, and respond.py undoes edits to the review
 machinery. Its final answer is bound to the review schema with
 --output-schema; the harness validates it again afterwards.
@@ -42,6 +45,8 @@ TEST_HINT = ("You are working in a disposable copy of the repository with no net
              "(`python -m pytest -q`, or a single file) and git commands to check findings. Anything you write is "
              "thrown away and does not count: do not edit files to fix problems, report them as findings.")
 AUTH_FAILURE = re.compile(r"\b401\b|unauthori[sz]ed|refresh[ _]token|not logged in|log in again|sign in again", re.I)
+PROFILE = "harness"               # the permission profile written to config.toml (sandbox_config)
+SANDBOX_CHECK_SECONDS = 60
 MIN_ATTEMPT_SECONDS = 60          # a retry with less time than this would only time out
 RESPOND_HINT = ("You are working in the pull request's checkout with no network. Edit files to apply the fixes you "
                 "accept and run the tests. You cannot commit or push (.git is read-only), and edits to the review "
@@ -178,15 +183,15 @@ def describe(item: dict) -> str | None:
 
 
 def build_command(binary: str, model: str, effort: str | None, schema_file: str, last_file: str, work_dir: str,
-                  mode: str = "review", extra_dirs: tuple[str, ...] = ()) -> list[str]:
+                  mode: str = "review") -> list[str]:
     """review: cached web search, works in a disposable copy. respond (the author): no web search, edits the PR
-    checkout in place; extra_dirs (its temp folder) are writable too."""
+    checkout in place. The sandbox comes from config.toml (sandbox_config); a `-s` flag here would replace it with a
+    mode that lets commands read the login."""
     if mode not in ("review", "respond"):
         raise ValueError(f"unknown mode {mode!r}")
     cmd = [binary, "exec", "--json", "--ephemeral",
            "-m", model,
-           "-s", "workspace-write",
-           "-c", "sandbox_workspace_write.network_access=false",
+           "-c", f"default_permissions=\"{PROFILE}\"",
            "-C", work_dir,
            "--output-schema", schema_file,
            "-o", last_file,
@@ -194,11 +199,25 @@ def build_command(binary: str, model: str, effort: str | None, schema_file: str,
            "-c", "cli_auth_credentials_store=\"file\"",
            "-c", "project_doc_max_bytes=0",            # ignore AGENTS.md in the reviewed tree: a PR can't brief its reviewer
            "-c", "web_search=\"cached\"" if mode == "review" else "web_search=\"disabled\""]
-    for d in extra_dirs:
-        cmd += ["--add-dir", d]
     if effort:
         cmd += ["-c", f"model_reasoning_effort=\"{effort}\""]
     return cmd + ["-"]                                   # the prompt comes on stdin
+
+
+def sandbox_config(home: Path, work: Path, tmp: Path, extra_dirs: tuple[str, ...] = (),
+                   secret_files: tuple[str, ...] = ()) -> str:
+    """config.toml for a run. Commands the model starts may read the disk except CODEX_HOME and secret_files, write only
+    the work folder, extra_dirs and /tmp (as in Codex's workspace-write mode), and have no network. Their HOME is an
+    empty folder in tmp, because Codex's own is hidden from them; Codex itself keeps the real one."""
+    rules = {":root": "read", "/tmp": "write"}
+    rules.update({str(Path(d).resolve()): "write" for d in (work, *extra_dirs)})
+    rules[str(work.resolve() / ".git")] = "read"               # no commits, and no hooks for git to run later
+    rules.update({str(Path(d).resolve()): "deny" for d in (home, *secret_files)})
+    lines = ['cli_auth_credentials_store = "file"', f'default_permissions = "{PROFILE}"', "",
+             f"[permissions.{PROFILE}.filesystem]"]
+    lines += [f"{json.dumps(path, ensure_ascii=False)} = \"{access}\"" for path, access in rules.items()]
+    return "\n".join([*lines, "", f"[permissions.{PROFILE}.network]", "enabled = false", "",
+                      "[shell_environment_policy.set]", f"HOME = {json.dumps(str(tmp.resolve() / 'home'), ensure_ascii=False)}", ""])
 
 
 def codex_env(home: Path, tmp: Path, environ=os.environ, extra: dict | None = None) -> dict:
@@ -297,9 +316,8 @@ class CodexProvider(Provider):
             home = Path(home_dir)
             seeded = json.dumps(self.auth, indent=2)
             auth_file = home / "auth.json"
-            auth_file.write_text(seeded)
+            auth_file.write_text("placeholder")          # the real login only once the sandbox is shown to hide it
             auth_file.chmod(0o600)
-            (home / "config.toml").write_text('cli_auth_credentials_store = "file"\n')
             schema_file, last_file = home / "schema.json", home / "last.json"
             schema_file.write_text(json.dumps(strict_schema(self.schema)))
             if self.mode == "review":
@@ -309,6 +327,13 @@ class CodexProvider(Provider):
                 work, tmp = self.cwd, Path(work_parent) / "tmp"
                 tmp.mkdir()
                 extra = (str(tmp),)
+            (tmp / "home").mkdir(exist_ok=True)
+            env = codex_env(home, tmp, self.environ, self.extra_env)
+            # An earlier attempt in this run may have left a refreshed login for the workflow to save.
+            secret_files = tuple(f for f in (self.out_path,) if f and Path(f).exists())
+            (home / "config.toml").write_text(sandbox_config(home, work, tmp, extra, secret_files))
+            self._check_login_is_hidden((str(auth_file), *secret_files), env, work, seeded_secrets)
+            auth_file.write_text(seeded)
 
             def current_secrets() -> list[str]:
                 """Seeded tokens plus any Codex has refreshed during the run."""
@@ -320,9 +345,8 @@ class CodexProvider(Provider):
 
             try:
                 result = self._run(build_command(self.binary, self.model, effort, str(schema_file),
-                                                 str(last_file), str(work), self.mode, extra),
-                                   prompt, codex_env(home, tmp, self.environ, self.extra_env), current_secrets, work,
-                                   budget)
+                                                 str(last_file), str(work), self.mode),
+                                   prompt, env, current_secrets, work, budget)
             finally:
                 note = self._save_refreshed(auth_file, seeded)
             secrets = current_secrets()
@@ -338,6 +362,25 @@ class CodexProvider(Provider):
         except json.JSONDecodeError:
             pass                                          # let the harness report it and retry
         return Completion(scrub(text, secrets), result["input_tokens"], result["output_tokens"])
+
+    def _check_login_is_hidden(self, files: tuple[str, ...], env: dict, cwd: Path, secrets: list[str]) -> None:
+        """Try to read each file from inside the sandbox. Go on only if the sandbox ran and every read failed: a CLI that
+        doesn't know the profile, or can't start its sandbox, must not be given the login."""
+        script = 'for f in "$@"; do if cat "$f" >/dev/null 2>&1; then echo READABLE; else echo HIDDEN; fi; done'
+        try:
+            r = subprocess.run([self.binary, "sandbox", "-P", PROFILE, "--", "sh", "-c", script, "sh", *files],
+                               cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               timeout=SANDBOX_CHECK_SECONDS)
+            seen, detail = r.stdout.split(), scrub(r.stderr.strip()[-300:], secrets)
+        except subprocess.TimeoutExpired:
+            seen, detail = [], f"no answer in {SANDBOX_CHECK_SECONDS} seconds"
+        if "READABLE" in seen:
+            raise RuntimeError("Codex was not started: commands in its sandbox could read the ChatGPT login, so a pull "
+                               "request's tests could too.")
+        if seen != ["HIDDEN"] * len(files):
+            raise RuntimeError("Codex was not started: could not confirm that its sandbox hides the ChatGPT login. The "
+                               "sandbox may be unable to start here, or this Codex CLI is too old for permission "
+                               f"profiles. {detail}".strip())
 
     def _save_refreshed(self, auth_file: Path, seeded: str) -> str:
         """If Codex refreshed the login, hand the new file to the workflow (and use it for a retry in this run).

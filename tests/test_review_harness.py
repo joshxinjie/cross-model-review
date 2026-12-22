@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -902,8 +903,15 @@ FAKE_CODEX = r'''#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
 home = os.environ["CODEX_HOME"]
-auth = json.load(open(os.path.join(home, "auth.json")))
 mode = "MODE_PLACEHOLDER"
+if args[0] == "sandbox":                                      # the harness's check, before the login is written
+    files = args[args.index("sh", args.index("-c")) + 1:]
+    assert open(os.path.join(home, "auth.json")).read() == "placeholder"
+    if mode == "no-sandbox":
+        sys.exit("bwrap: setting up uid map: Permission denied")
+    print("\n".join(["READABLE" if mode == "readable" else "HIDDEN"] * len(files)))
+    sys.exit(0)
+auth = json.load(open(os.path.join(home, "auth.json")))
 open(os.path.join(home, "seen_args.json"), "w").write(json.dumps(args))
 open(os.path.join(home, "seen_env.json"), "w").write(json.dumps(sorted(os.environ)))
 prompt = "" if mode == "early" else sys.stdin.read()
@@ -977,7 +985,8 @@ def test_strict_schema_requires_every_field_and_drops_unsupported_keywords():
 def test_codex_command_is_sandboxed_offline_and_never_asks(model):
     cmd = CX.build_command("codex", model, "high", "/s.json", "/o.json", "/w")
     assert cmd[:2] == ["codex", "exec"] and cmd[-1] == "-"
-    assert cmd[cmd.index("-s") + 1] == "workspace-write" and "sandbox_workspace_write.network_access=false" in cmd
+    assert 'default_permissions="harness"' in cmd
+    assert "-s" not in cmd and not any("sandbox_mode" in a for a in cmd)   # either would replace the profile
     assert cmd[cmd.index("-m") + 1] == model and cmd[cmd.index("-C") + 1] == "/w"
     assert 'approval_policy="never"' in cmd and 'model_reasoning_effort="high"' in cmd and "--ephemeral" in cmd
     assert "--dangerously-bypass-approvals-and-sandbox" not in cmd and "danger-full-access" not in cmd
@@ -1001,6 +1010,42 @@ def test_codex_review_end_to_end_with_refresh_and_scrubbing(tmp_path):
     assert (c.input_tokens, c.output_tokens) == (1000, 50) and steps == ["Run `python -m pytest -q -p no:cacheprovider`"]
     refreshed = json.loads((tmp_path / "refreshed.json").read_text())
     assert refreshed["tokens"]["access_token"] == "acc-" + "b" * 40 and p.auth == refreshed
+
+
+def test_codex_sandbox_profile_hides_the_login(tmp_path):
+    home, work, tmp, out = (tmp_path / n for n in ("home", "work", "tmp", "refreshed \"é\".json"))
+    cfg = tomllib.loads(CX.sandbox_config(home, work, tmp, (str(tmp),), (str(out),)))
+    assert cfg["default_permissions"] == "harness" and cfg["cli_auth_credentials_store"] == "file"
+    profile = cfg["permissions"]["harness"]
+    assert profile["network"] == {"enabled": False}
+    assert profile["filesystem"] == {":root": "read", "/tmp": "write", str(work): "write", str(tmp): "write",
+                                     str(work / ".git"): "read", str(home): "deny", str(out): "deny"}
+    assert cfg["shell_environment_policy"]["set"] == {"HOME": str(tmp / "home")}   # Codex's own home is hidden
+
+
+@pytest.mark.parametrize("mode,why", [("readable", "could read the ChatGPT login"),
+                                      ("no-sandbox", "could not confirm that its sandbox hides .*uid map")])
+def test_codex_never_gets_the_login_unless_its_sandbox_hides_it(tmp_path, mode, why):
+    """The fake CLI also asserts that only a placeholder is on disk while the check runs."""
+    p = CX.CodexProvider(CFG["reviewers"]["gpt"], cwd=ROOT, work_dir=tmp_path, binary=fake_codex(tmp_path, mode),
+                         environ=codex_env_for(tmp_path))
+    started = []
+    p._run = lambda *a, **k: started.append(1)
+    with pytest.raises(RuntimeError, match=why):
+        p.complete("s", [{"role": "user", "content": "u"}], 10)
+    assert started == []
+
+
+def test_codex_retry_also_hides_the_login_refreshed_by_the_first_attempt(tmp_path, monkeypatch):
+    checked = []
+    real = CX.CodexProvider._check_login_is_hidden
+    monkeypatch.setattr(CX.CodexProvider, "_check_login_is_hidden",
+                        lambda self, files, *a: (checked.append(files), real(self, files, *a))[1])
+    p = CX.CodexProvider(CFG["reviewers"]["gpt"], cwd=ROOT, work_dir=tmp_path, binary=fake_codex(tmp_path),
+                         environ=codex_env_for(tmp_path))
+    for _ in range(2):
+        p.complete("s", [{"role": "user", "content": "u"}], 10)
+    assert len(checked[0]) == 1 and checked[1][1:] == (str(tmp_path / "refreshed.json"),)
 
 
 def test_codex_environment_and_prompt(tmp_path, monkeypatch):
@@ -1052,7 +1097,7 @@ def test_gpt_reviewer_config_and_workflow_agree():
 def test_timeout_kills_the_launcher_and_its_child(tmp_path):
     """npm launchers start the real CLI as a child; a timeout must stop both, or the output pipe never closes."""
     launcher = tmp_path / "launcher.sh"
-    launcher.write_text("#!/bin/sh\nsleep 300 &\nwait\n")             # child keeps stdout open
+    launcher.write_text("#!/bin/sh\n[ \"$1\" = sandbox ] && echo HIDDEN && exit\nsleep 300 &\nwait\n")             # child keeps stdout open
     launcher.chmod(0o755)
     p = CX.CodexProvider(CFG["reviewers"]["gpt"], cwd=ROOT, work_dir=tmp_path, binary=str(launcher),
                          environ={"PATH": os.environ["PATH"], "CODEX_AUTH_JSON": json.dumps(AUTH)})
@@ -1246,7 +1291,7 @@ def test_codex_output_cap_without_a_lower_effort_is_explained(tmp_path):
 
 def test_codex_time_budget_is_shared_by_the_retry(tmp_path):                        # PR87-4-F3
     launcher = tmp_path / "hang.sh"
-    launcher.write_text("#!/bin/sh\nsleep 300 &\nwait\n")
+    launcher.write_text("#!/bin/sh\n[ \"$1\" = sandbox ] && echo HIDDEN && exit\nsleep 300 &\nwait\n")
     launcher.chmod(0o755)
     p = CX.CodexProvider(CFG["reviewers"]["gpt"], cwd=ROOT, work_dir=tmp_path, binary=str(launcher),
                          environ={"PATH": os.environ["PATH"], "CODEX_AUTH_JSON": json.dumps(AUTH)})
@@ -1300,11 +1345,12 @@ def test_codex_as_author_edits_the_checkout_in_place_without_web(tmp_path):
     p = CX.CodexProvider(CFG["authors"]["codex"], cwd=ROOT, work_dir=work, binary=fake_codex(tmp_path, "respond"),
                          environ=codex_env_for(tmp_path, RUNNER_TEMP=str(seen.parent)), mode="respond",
                          schema=RESP_SCHEMA)
-    homes = []
+    homes, configs = [], []
     real = CX.CodexProvider._run
 
     def spy(self, cmd, prompt, env, current_secrets, cwd, budget):
         homes.append((cmd, prompt, env, cwd))
+        configs.append(tomllib.loads((Path(env["CODEX_HOME"]) / "config.toml").read_text()))
         return real(self, cmd, prompt, env, current_secrets, cwd, budget)
     import unittest.mock
     with unittest.mock.patch.object(CX.CodexProvider, "_run", spy):
@@ -1315,7 +1361,7 @@ def test_codex_as_author_edits_the_checkout_in_place_without_web(tmp_path):
     assert cwd == work and cmd[cmd.index("-C") + 1] == str(work)
     assert 'web_search="disabled"' in cmd and 'web_search="cached"' not in cmd   # the author gets no web tools
     tmp = Path(env["TMPDIR"])
-    assert work not in tmp.parents and cmd[cmd.index("--add-dir") + 1] == str(tmp)
+    assert work not in tmp.parents and configs[0]["permissions"]["harness"]["filesystem"][str(tmp)] == "write"
     assert "cannot commit or push" in prompt and "disposable copy" not in prompt
     assert p.timeout == 60 * CFG["limits"]["respond_codex_timeout_minutes"]
     with pytest.raises(ValueError):

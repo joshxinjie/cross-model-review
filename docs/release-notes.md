@@ -1,5 +1,27 @@
 # Unreleased
 
+## Codex's sandbox can no longer read the ChatGPT login (security)
+
+Codex reviewers and authors run a PR's tests in Codex's sandbox. It had no network, but it could read most of the
+runner's disk, including the folder that holds the ChatGPT login (`auth.json`). A PR's test could print the login,
+and the model's reply could carry it into the posted review; the harness only removed exact copies of the tokens.
+
+Codex now runs under a permission profile instead of its `workspace-write` mode. Sandboxed commands can't read
+`CODEX_HOME`, or a refreshed login waiting to be saved. The network stays off, `.git` stays read-only, and the work
+copy and temporary folders stay writable. Commands get an empty `HOME` of their own.
+
+Before each run the harness tries to read a placeholder from inside the sandbox. It writes the real login only when
+the sandbox ran and the read failed.
+
+- **Who is affected:** every project with a Codex reviewer or author, until it moves its pin.
+- **What a project changes:** only the pin: the SHA after `uses: …@` and `harness-ref`, in each caller.
+- **New way to fail:** if the sandbox can't start, or the Codex CLI is too old for permission profiles, the run stops
+  with an explanation. Before, GPT reviewed without running commands. Tested with Codex CLI 0.164.0 and 0.166.0.
+- **How it was tested:** the real CLI, with a synthetic login and a local stand-in for the model. A live review on a
+  real login has not been run yet.
+- **Not fixed here:** Claude reviewers are unchanged. The `install` command still runs outside any sandbox on the
+  runner that later holds the credentials.
+
 ## Harness commands can no longer be shadowed by the checkout (security)
 
 `python -m` puts the current folder ahead of `PYTHONPATH`. The review job runs its harness commands

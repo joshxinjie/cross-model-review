@@ -227,14 +227,15 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-          # Check with the review's own sandbox settings: a reviewer that cannot run commands reviews blind.
+          # An early check that the sandbox starts. The harness then checks its own, stricter settings (they also hide the
+          # ChatGPT login) and stops the review if it can't confirm them.
           probe="$RUNNER_TEMP/sandbox-probe"
           mkdir -p "$probe" && cd "$probe"
           if codex sandbox -c 'sandbox_mode="workspace-write"' -c sandbox_workspace_write.network_access=false \
                -- python -P -c 'open("probe.txt", "w").write("ok"); print("Codex sandbox OK: commands and writes work")'; then
             :
           else
-            echo "::warning::Codex's sandbox could not start, so GPT will review without running commands or tests"
+            echo "::warning::Codex's sandbox could not start, so the GPT review will stop before it gets the ChatGPT login"
           fi
 
       - name: Hand the progress-comment token to the harness in a file
