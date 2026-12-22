@@ -35,7 +35,7 @@ Judge every finding against the project's goal:
 | Scope | Trigger | Input | Output |
 |---|---|---|---|
 | `pr` | `/review [model]` comment on a pull request | The diff, the files it touches, files that import them, this file, the decision log | Inline PR comments and one summary comment with a verdict |
-| `project` | By hand (Actions tab) or on a schedule | The files in `context.project` of the config, this file, the decision log | A review file and a summary, opened as a PR |
+| `project` | Not available in this repo yet (it needs a manual run or a schedule) | The files in `context.project` of the config, this file, the decision log | A review file and a summary, opened as a PR |
 
 ## What to check
 

@@ -1,9 +1,9 @@
 name: Cross-model review
 
 # A model from a different family reviews pull requests and the project, under REVIEW.md and review/config.yaml.
-# Start it from the GitHub app: comment "/review" (or "/review <reviewer>") on a pull request, or Actions tab ->
-# Cross-model review -> Run workflow. The reviewer only comments. No pull_request trigger: GitHub would load this
-# file from the PR's merge ref, so a PR could change its own pin and secrets. Comments and manual runs load it from main.
+# Start it from the GitHub app: comment "/review" on a pull request. The reviewer only comments.
+# Comments are the only trigger, because GitHub always loads this file from main for them. A pull_request trigger
+# would load it from the PR, and a manual run from whichever branch is picked, so a PR could change its own pin.
 # This is the harness reviewing its own pull requests. It calls the reusable workflow at a pinned, already-merged
 # commit (never this PR's code), so a pull request cannot change how it is reviewed. Pinned to 01f3cf8 (#24 merge);
 # move both SHAs together in their own PR. Needs CODEX_AUTH_JSON (its own ChatGPT login) and SECRETS_WRITE_TOKEN.
@@ -11,27 +11,6 @@ name: Cross-model review
 on:
   issue_comment:
     types: [created]
-  workflow_dispatch:
-    inputs:
-      scope:
-        description: "pr (one pull request) or project (whole repo or chosen areas)"
-        type: choice
-        options: [pr, project]
-        default: pr
-      pr:
-        description: "PR number (pr scope)"
-        required: false
-        default: ""
-      reviewer:
-        description: "Reviewer name from review/config.yaml (blank = default)"
-        required: false
-        default: ""
-      areas:
-        description: "Project scope: space-separated paths (blank = config default_areas)"
-        required: false
-        default: ""
-  # schedule:                     # each cron also needs an entry in review/config.yaml `schedules`
-  #   - cron: "23 5 6 1,4,7,10 *"
 
 jobs:
   review:
