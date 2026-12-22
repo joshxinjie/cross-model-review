@@ -18,6 +18,31 @@ apply. Tests check every call and show a shadow `review_harness/` being ignored.
 - **Not fixed here:** the `install` command and, for agentic reviewers, the PR's tests still run on the same runner
   that later holds the credentials. Moving them to a job without credentials is a separate design decision.
 
+## A PR's code can no longer reach the Claude login (security)
+
+Claude reviewers and authors ran a PR's tests with no sandbox, so test code could read the subscription token and had
+network access. A PR's own `.claude/` settings or `.mcp.json` could also start commands, before the model's first turn.
+
+- **Commands** now run in Claude Code's own sandbox: no network, no view of the processes that hold the token, and
+  writes only in the checkout and temp folders. The checkout's git folder is read-only, so a PR can't plant a git hook
+  for a later workflow step.
+- **Settings:** the CLI runs in restricted mode. It ignores the checkout's settings, hooks and MCP servers, and its file
+  tools can't read outside the checkout.
+- **Answers:** the token is removed from the model's answer if it ever appears there.
+
+What a project should know:
+- **Who is affected:** every project with a Claude reviewer or author, until it moves its pin.
+- **What a project changes:** only the pin: the SHA after `uses: …@` and `harness-ref`, in each caller.
+- **Tests without network:** tests that need the internet now fail during Claude reviews and answers. Codex runs
+  already work this way.
+- **New way to fail:** the workflow installs `bubblewrap` and `socat` when they are missing (`sudo` needed). If the
+  sandbox can't start, or the Claude Code version doesn't know these options, the run stops.
+- **How it was tested:** Claude Code 2.1.355 with a synthetic token and a local stand-in for the model. A live review
+  and a GitHub-hosted runner have not been tried yet. A Claude organization's managed settings can take priority over the
+  harness's; that has not been tested either.
+- **Not fixed here:** the `install` command still runs outside any sandbox on the runner that later holds the
+  credentials.
+
 ## GPT-6.2 Sol: refused with Codex CLI 0.164.0, template back on GPT-6.1 Sol
 
 The template's normal `gpt` reviewer goes back to `gpt-6.1-sol`, the previous known-good model, as the migration

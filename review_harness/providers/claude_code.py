@@ -6,6 +6,10 @@ Uses subscription usage instead of API credits. Two modes:
   (the project's protected paths, review/config.yaml), and never commit or push: the workflow does that, as a pull request.
 Neither mode gets the GitHub token. The reviewer may search the web (to check and cite outside facts, per REVIEW.md)
 but not fetch pages; the author gets neither.
+
+Commands run in Claude Code's own sandbox: no network, writes only in the checkout and temp folders, .git read-only, and
+no view of the processes that hold the subscription token. The CLI runs in restricted mode, so the checkout's own settings,
+hooks and MCP servers are never loaded, and the file tools stay inside the checkout.
 """
 
 import json
@@ -56,6 +60,21 @@ def agent_env(secret: str, environ=os.environ, extra: dict | None = None) -> dic
     return env
 
 
+def sandbox_settings(git_dirs: tuple[str, ...] = ()) -> dict:
+    """Claude Code settings that put every Bash command in its sandbox. If the sandbox can't start, the CLI stops
+    instead of running a PR's code without it. git_dirs stay read-only: later workflow steps run git with a token."""
+    return {"sandbox": {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
+                        "autoAllowBashIfSandboxed": False, "network": {"allowedDomains": []},
+                        "filesystem": {"denyWrite": list(git_dirs)}}}
+
+
+def git_dirs(work_dir: Path) -> tuple[str, ...]:
+    """The checkout's git folder and, for a linked worktree (`/respond`), the main one it shares."""
+    r = subprocess.run(["git", "-C", str(work_dir), "rev-parse", "--path-format=absolute", "--git-dir",
+                        "--git-common-dir"], capture_output=True, text=True)
+    return tuple(dict.fromkeys(r.stdout.split("\n")[:-1])) if r.returncode == 0 else ()
+
+
 def cli_schema(schema: dict) -> dict:
     """The CLI's validator rejects meta-schema URLs; the schema itself is unchanged."""
     return {k: v for k, v in schema.items() if k not in ("$schema", "$id")}
@@ -102,7 +121,8 @@ def protected_rules(protected) -> list[str]:
 
 
 def build_command(model: str, system_file: str, schema: dict, max_turns: int, mode: str = "review",
-                  protected=(".github/", "review/", "reviews/", "REVIEW.md"), settings: dict | None = None) -> list[str]:
+                  protected=(".github/", "review/", "reviews/", "REVIEW.md"), settings: dict | None = None,
+                  read_only: tuple[str, ...] = ()) -> list[str]:
     tests = [f"Bash({c} *)" for c in TEST_COMMANDS]
     if mode == "review":
         tools = READ_TOOLS + ["Bash", "WebSearch"]
@@ -119,6 +139,10 @@ def build_command(model: str, system_file: str, schema: dict, max_turns: int, mo
     return ["claude", "-p",
             "--model", model,
             "--output-format", "json",
+            # Nothing the PR ships may configure its own review: a project's settings can start commands (hooks) and
+            # its .mcp.json a server, both outside the sandbox and before the model's first turn.
+            "--restricted", "--strict-mcp-config",
+            "--settings", json.dumps(sandbox_settings(read_only)),
             "--append-system-prompt-file", system_file,
             "--json-schema", json.dumps(cli_schema(schema)),
             "--tools", ",".join(tools),
@@ -282,7 +306,7 @@ def parse_output(stdout: str) -> Completion:
     denials = denials_from(data) if isinstance(data, dict) else []
     if data.get("is_error"):
         raise CLIError(f"Claude Code reported an error ({data.get('subtype', 'unknown')}): "
-                       f"{str(data.get('result', ''))[:400]}", denials)
+                       f"{redact(data.get('result') or data.get('errors') or '', 400)}", denials)
     structured = data.get("structured_output")
     text = json.dumps(structured) if isinstance(structured, dict) else str(data.get("result", ""))
     usage = data.get("usage") or {}
@@ -384,6 +408,7 @@ class ClaudeCodeProvider(Provider):
             self.denials += e.denials
             raise
         self.denials += c.denials
+        c.text = c.text.replace("".join(os.environ[self.secret].split()), "[redacted]")
         return c
 
     def _complete(self, system: str, messages: list[dict], max_output_tokens: int) -> Completion:
@@ -398,7 +423,7 @@ class ClaudeCodeProvider(Provider):
             fh.write(system + command_hint(self.mode, self.extra_env))
             system_file = fh.name
         cmd = build_command(self.model, system_file, self.schema, self.max_turns, self.mode, self.protected,
-                            self.extra_env)
+                            self.extra_env, git_dirs(self.cwd))
         try:
             if self.run is subprocess.run:          # the real CLI: stream, so progress can be shown live
                 i = cmd.index("--output-format")

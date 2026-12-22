@@ -2230,3 +2230,55 @@ def test_safe_import_path_ignores_a_shadow_harness_in_the_checkout(tmp_path):
     safe = subprocess.run([sys.executable, "-P", "-m", "review_harness.minutes", "--help"], cwd=tmp_path, env=env,
                           capture_output=True, text=True)
     assert safe.returncode == 0 and "SHADOW" not in safe.stdout + safe.stderr
+
+
+# ---- a PR's code can't reach the Claude login ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("mode", ["review", "respond"])
+def test_claude_code_runs_sandboxed_and_ignores_the_checkouts_settings(mode):
+    cmd = CCP.build_command("m", "/tmp/s.md", SCHEMA, 1, mode=mode, read_only=("/w/.git",))
+    assert "--restricted" in cmd and "--strict-mcp-config" in cmd and "--mcp-config" not in cmd
+    box = json.loads(cmd[cmd.index("--settings") + 1])["sandbox"]
+    assert box["enabled"] is True and box["failIfUnavailable"] is True and box["allowUnsandboxedCommands"] is False
+    assert box["autoAllowBashIfSandboxed"] is False                    # the short list of commands still applies
+    assert box["network"] == {"allowedDomains": []} and box["filesystem"] == {"denyWrite": ["/w/.git"]}
+    assert "excludedCommands" not in box
+
+
+def test_claude_code_keeps_both_git_folders_of_a_worktree_read_only(tmp_path):
+    main, tree = tmp_path / "main repo", tmp_path / "work"
+    git = ["git", "-C", str(main), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", "init", "-q", str(main)], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    subprocess.run([*git, "worktree", "add", "-q", "--detach", str(tree)], check=True)
+    assert CCP.git_dirs(main) == (str(main / ".git"),)
+    assert CCP.git_dirs(tree) == (str(main / ".git" / "worktrees" / "work"), str(main / ".git"))
+    assert CCP.git_dirs(tmp_path) == ()
+
+
+def test_claude_code_token_is_removed_from_the_answer(monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-synthetic\n-token")
+    seen = {}
+
+    def run(cmd, **kw):
+        seen["cmd"] = cmd
+        out = json.dumps({"result": "it is sk-ant-oat01-synthetic-token", "usage": {}})
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+    p = CCP.ClaudeCodeProvider({"model": "m", "secret": "CLAUDE_CODE_OAUTH_TOKEN"}, run=run, cwd=ROOT, work_dir=REPO)
+    assert p.complete("s", [{"role": "user", "content": "u"}], 10).text == "it is [redacted]"
+    box = json.loads(seen["cmd"][seen["cmd"].index("--settings") + 1])["sandbox"]
+    assert box["filesystem"]["denyWrite"] == list(CCP.git_dirs(REPO)) != []
+
+
+@pytest.mark.parametrize("workflow", ["review.yml", "respond.yml"])
+def test_workflows_install_the_claude_sandbox_before_any_pr_code(workflow):
+    wf = (REPO / ".github" / "workflows" / workflow).read_text()
+    start = wf.index("npm install -g @anthropic-ai/claude-code")
+    step = wf[start: wf.index("${{ inputs.install }}", start)]
+    assert "apt-get install -y -q bubblewrap socat" in step and "apparmor_restrict_unprivileged_userns=0" in step
+
+
+def test_claude_code_says_why_the_sandbox_did_not_start():
+    out = {"is_error": True, "subtype": "error_during_execution", "errors": ["sandbox required but unavailable"]}
+    with pytest.raises(CCP.CLIError, match="sandbox required but unavailable"):
+        CCP.parse_output(json.dumps(out))
