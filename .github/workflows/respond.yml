@@ -26,6 +26,10 @@ on:
         description: "Shell command that installs the project's dependencies, run in the PR's work tree"
         type: string
         default: "if [ -f requirements.txt ]; then pip install -r requirements.txt; fi"
+      claude-version:
+        description: "Pinned Claude Code CLI. Repeat the sandbox checks in docs/release-notes.md before moving it"
+        type: string
+        default: "2.1.355"
       codex-version:
         type: string
         default: "0.164.0"
@@ -203,7 +207,7 @@ jobs:
             npm install -g "@openai/codex@${{ inputs.codex-version }}"
             codex --version
           else
-            npm install -g @anthropic-ai/claude-code
+            npm install -g "@anthropic-ai/claude-code@${{ inputs.claude-version }}"
             claude --version
             # Claude Code's sandbox (Bash commands: no network, no view of the login) needs these two tools. If they are
             # missing or can't start, the CLI stops instead of running the PR's code without a sandbox.

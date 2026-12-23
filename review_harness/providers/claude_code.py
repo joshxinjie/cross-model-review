@@ -10,11 +10,15 @@ but not fetch pages; the author gets neither.
 Commands run in Claude Code's own sandbox: no network, writes only in the checkout and temp folders, .git read-only, and
 no view of the processes that hold the subscription token. The CLI runs in restricted mode, so the checkout's own settings,
 hooks and MCP servers are never loaded, and the file tools stay inside the checkout.
+An organization's managed settings outrank the harness's, so the harness doesn't assume its sandbox is the one in force: a
+guard checks it from inside the session, before every command (see GUARD).
 """
 
 import json
 import os
 import re
+import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -69,10 +73,90 @@ def sandbox_settings(git_dirs: tuple[str, ...] = ()) -> dict:
 
 
 def git_dirs(work_dir: Path) -> tuple[str, ...]:
-    """The checkout's git folder and, for a linked worktree (`/respond`), the main one it shares."""
+    """The checkout's git folder and, for a linked worktree (`/respond`), the main one it shares. An error if they can't
+    be found: without them the session would start with the git folder writable."""
     r = subprocess.run(["git", "-C", str(work_dir), "rev-parse", "--path-format=absolute", "--git-dir",
                         "--git-common-dir"], capture_output=True, text=True)
-    return tuple(dict.fromkeys(r.stdout.split("\n")[:-1])) if r.returncode == 0 else ()
+    found = r.stdout.split("\n")[:-1]
+    if r.returncode != 0 or len(found) != 2 or not all(Path(d).is_dir() for d in found):
+        raise RuntimeError("Claude Code was not started: could not find the checkout's git folder, so it can't be kept "
+                           "read-only.")
+    return tuple(dict.fromkeys(found))
+
+
+# Claude Code runs this in place of every Bash command (CLAUDE_CODE_SHELL_PREFIX), inside whatever sandbox the session
+# really has, with the command as its one argument. It runs the command only if that sandbox does its job.
+GUARD = r"""#!/bin/sh
+no() { echo "@NONCE@ REFUSED: $1"; exit 126; }
+pid=$(readlink /proc/self/ns/pid) && net=$(readlink /proc/self/ns/net) || no "can't tell whether this is a sandbox"
+[ "$pid" != "@PID@" ] || no "the harness's processes are visible"
+[ "$net" != "@NET@" ] || no "the runner's network is reachable"
+for f in /proc/[0-9]*/environ; do
+  if { tr '\0' '\n' < "$f"; } 2>/dev/null | grep -q '^@SECRET@='; then no "the Claude login is visible"; fi
+done
+for d in "$0" @GIT_DIRS@; do [ ! -w "$d" ] || no "the git folder or this check is writable"; done
+echo "@NONCE@ ok"
+exec /bin/bash -c "$1"
+"""
+
+
+def write_guard(folder: Path, nonce: str, secret: str, read_only: tuple[str, ...]) -> Path:
+    path = folder / "guard"
+    text = GUARD
+    for name, value in (("NONCE", nonce), ("PID", os.readlink("/proc/self/ns/pid")), ("SECRET", secret),
+                        ("NET", os.readlink("/proc/self/ns/net")), ("GIT_DIRS", " ".join(map(shlex.quote, read_only)))):
+        text = text.replace(f"@{name}@", value)
+    path.write_text(text)
+    path.chmod(0o500)
+    return path
+
+
+MANAGED_SETTINGS = Path("/etc/claude-code")
+
+
+def check_managed_settings(folder: Path = MANAGED_SETTINGS) -> None:
+    """The runner's own managed settings outrank the harness's. Stop before the login is used if they touch what the
+    isolation depends on: with the sandbox and the guard both switched off, a first command would run before the stream
+    showed it. Settings that an organization delivers through the login can't be read here."""
+    for path in [folder / "managed-settings.json", *sorted((folder / "managed-settings.d").glob("*.json"))]:
+        try:
+            found = json.loads(path.read_text())
+        except FileNotFoundError:
+            continue
+        except (OSError, json.JSONDecodeError):
+            found = None
+        env = found.get("env", {}) if isinstance(found, dict) else None
+        if not isinstance(env, dict) or "sandbox" in found or "CLAUDE_CODE_SHELL_PREFIX" in env:
+            raise RuntimeError(f"Claude Code was not started: {path} changes its sandbox, or can't be read, and would "
+                               "override the harness's settings.")
+
+
+class IsolationError(RuntimeError):
+    """The session ran, or tried to run, a command outside the sandbox. Its answer is never used."""
+
+
+def check_guarded(event: dict, bash_calls: set[str], nonce: str) -> None:
+    """Every Bash command that ran must show that the guard let it. Called for each event of the stream."""
+    message = event.get("message")
+    for block in (message.get("content") if isinstance(message, dict) else None) or []:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "tool_use" and block.get("name") == "Bash":
+            bash_calls.add(block.get("id"))
+        if block.get("type") != "tool_result" or block.get("tool_use_id") not in bash_calls:
+            continue
+        content = block.get("content")
+        text = content if isinstance(content, str) else "\n".join(
+            str(c.get("text", "")) for c in content or [] if isinstance(c, dict))
+        refused = re.search(re.escape(nonce) + r" REFUSED: (.*)", text)
+        if refused:
+            raise IsolationError(f"Claude Code was stopped: its sandbox was not in force ({refused.group(1)}). An "
+                                 "organization's managed Claude settings may have replaced the harness's.")
+        # Without the mark: fine only if the command never ran (denied), timed out, or went to the background.
+        ran = not block.get("is_error") or text.startswith("Exit code")
+        if ran and f"{nonce} ok" not in text and "background" not in text[:300]:
+            raise IsolationError("Claude Code was stopped: a command ran without the harness's sandbox check. An "
+                                 "organization's managed Claude settings may have replaced the harness's.")
 
 
 def cli_schema(schema: dict) -> dict:
@@ -337,14 +421,19 @@ def describe(name: str, args: dict, work_dir: Path) -> str | None:
     return f"{name}"
 
 
-def stream(cmd: list[str], prompt: str, cwd: Path, env: dict, timeout: float, on_step=None) -> dict:
-    """Run the CLI with stream-json output; report each tool call to on_step; return the final result event."""
+def stream(cmd: list[str], prompt: str, cwd: Path, env: dict, timeout: float, on_step=None, token: str = "",
+           nonce: str = "") -> dict:
+    """Run the CLI with stream-json output; report each tool call to on_step; return the final result event. The login
+    is removed from each raw line first, so progress, errors and the answer can't carry it, or a cut-off part of it."""
+    def clean(text: str) -> str:
+        return text.replace(token, "[redacted]") if token else text
+    bash_calls: set[str] = set()
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             cwd=cwd, env=env, start_new_session=True)
     timer = threading.Timer(timeout, kill_tree, [proc])
     timer.start()
     result, stderr = None, []
-    reader = threading.Thread(target=lambda: stderr.append(proc.stderr.read()), daemon=True)
+    reader = threading.Thread(target=lambda: stderr.append(clean(proc.stderr.read())), daemon=True)
     reader.start()
     try:
         try:
@@ -354,9 +443,11 @@ def stream(cmd: list[str], prompt: str, cwd: Path, env: dict, timeout: float, on
             pass                         # the CLI exited early: its stderr (reported below) says why
         for line in proc.stdout:
             try:
-                ev = json.loads(line)
+                ev = json.loads(clean(line))
             except json.JSONDecodeError:
                 continue
+            if nonce:
+                check_guarded(ev, bash_calls, nonce)
             if ev.get("type") == "assistant" and on_step:
                 for block in ev.get("message", {}).get("content", []):
                     if block.get("type") == "tool_use":
@@ -370,6 +461,10 @@ def stream(cmd: list[str], prompt: str, cwd: Path, env: dict, timeout: float, on
                 result = ev
         proc.wait()
         reader.join(timeout=5)
+    except IsolationError:
+        kill_tree(proc)
+        proc.wait()
+        raise
     finally:
         timer.cancel()
     if result is None:
@@ -408,7 +503,6 @@ class ClaudeCodeProvider(Provider):
             self.denials += e.denials
             raise
         self.denials += c.denials
-        c.text = c.text.replace("".join(os.environ[self.secret].split()), "[redacted]")
         return c
 
     def _complete(self, system: str, messages: list[dict], max_output_tokens: int) -> Completion:
@@ -419,21 +513,30 @@ class ClaudeCodeProvider(Provider):
         if retry and budget < MIN_ATTEMPT_SECONDS:
             raise RuntimeError(f"Claude Code has used its {self.timeout // 60}-minute budget for this run (shared "
                                "by the retry); no time is left for another attempt.")
+        check_managed_settings()
+        read_only = git_dirs(self.cwd)
+        env = agent_env(self.secret, extra=self.extra_env)
+        token, nonce = env[self.secret], f"[harness sandbox check {secrets.token_hex(8)}]"
+        # Not in the sandbox's own temp folder, which commands can write to.
+        guard_dir = Path(tempfile.mkdtemp(prefix="claude-guard-", dir=os.environ.get("RUNNER_TEMP")))
+        env["CLAUDE_CODE_SHELL_PREFIX"] = str(write_guard(guard_dir, nonce, self.secret, read_only))
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as fh:
             fh.write(system + command_hint(self.mode, self.extra_env))
             system_file = fh.name
         cmd = build_command(self.model, system_file, self.schema, self.max_turns, self.mode, self.protected,
-                            self.extra_env, git_dirs(self.cwd))
+                            self.extra_env, read_only)
         try:
             if self.run is subprocess.run:          # the real CLI: stream, so progress can be shown live
                 i = cmd.index("--output-format")
                 cmd[i + 1: i + 2] = ["stream-json", "--verbose"]
-                return parse_output(json.dumps(stream(cmd, flatten(messages), self.cwd, agent_env(self.secret, extra=self.extra_env),
-                                                      budget, self.on_step)))
+                return parse_output(json.dumps(stream(cmd, flatten(messages), self.cwd, env, budget,
+                                                      self.on_step, token, nonce)))
             proc = self.run(cmd, input=flatten(messages), capture_output=True, text=True, cwd=self.cwd,
-                            timeout=budget, env=agent_env(self.secret, extra=self.extra_env))
+                            timeout=budget, env=env)
         finally:
             os.unlink(system_file)
-        if proc.returncode != 0 and not proc.stdout.strip().startswith("{"):
-            raise RuntimeError(f"Claude Code exited with {proc.returncode}: {(proc.stderr or proc.stdout)[-400:]}")
-        return parse_output(proc.stdout)
+            shutil.rmtree(guard_dir, ignore_errors=True)
+        out, err = (text.replace(token, "[redacted]") for text in (proc.stdout, proc.stderr or ""))
+        if proc.returncode != 0 and not out.strip().startswith("{"):
+            raise RuntimeError(f"Claude Code exited with {proc.returncode}: {(err or out)[-400:]}")
+        return parse_output(out)

@@ -28,7 +28,12 @@ network access. A PR's own `.claude/` settings or `.mcp.json` could also start c
   for a later workflow step.
 - **Settings:** the CLI runs in restricted mode. It ignores the checkout's settings, hooks and MCP servers, and its file
   tools can't read outside the checkout.
-- **Answers:** the token is removed from the model's answer if it ever appears there.
+- **Guard:** an organization's managed Claude settings outrank the harness's. So a small script runs inside the session's real
+  sandbox before every command. It refuses the command if the harness's processes, the runner's network or the token are
+  visible, or the git folder is writable. The run stops, and its answer is discarded, if a command was refused or ran
+  without the guard.
+- **Login in output:** the token is removed from progress, errors and answers before anything is shortened or posted.
+- **Pinned CLI:** a new `claude-version` workflow input (default 2.1.355) replaces "latest".
 
 What a project should know:
 - **Who is affected:** every project with a Claude reviewer or author, until it moves its pin.
@@ -36,10 +41,17 @@ What a project should know:
 - **Tests without network:** tests that need the internet now fail during Claude reviews and answers. Codex runs
   already work this way.
 - **New way to fail:** the workflow installs `bubblewrap` and `socat` when they are missing (`sudo` needed). If the
-  sandbox can't start, or the Claude Code version doesn't know these options, the run stops.
+  sandbox can't start, the checkout's git folder can't be found, or the runner has its own managed settings for the
+  sandbox, the run stops.
+- **Moving `claude-version`:** first repeat these checks with the new version and a synthetic token, in both modes. Test
+  code can't find the token, use the network or write to the git folder. A `.claude/` hook and an `.mcp.json` server in
+  the checkout don't start. With the sandbox switched off in managed settings, the guard refuses the command.
 - **How it was tested:** Claude Code 2.1.355 with a synthetic token and a local stand-in for the model. A live review
-  and a GitHub-hosted runner have not been tried yet. A Claude organization's managed settings can take priority over the
-  harness's; that has not been tested either.
+  and a GitHub-hosted runner have not been tried yet. Managed settings were tested only as
+  a file on the machine.
+- **Limits of the guard:** settings an organization delivers through the login can't be read beforehand. If they switch off both
+  the sandbox and the guard, one command can run before the run stops. If they allow certain sites, tests can reach
+  those, but still can't see the token.
 - **Not fixed here:** the `install` command still runs outside any sandbox on the runner that later holds the
   credentials.
 

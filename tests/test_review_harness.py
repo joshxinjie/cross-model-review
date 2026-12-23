@@ -447,7 +447,7 @@ def test_claude_code_env_drops_github_token_and_api_keys():
 
 
 def test_claude_code_provider_runs_cli_and_parses(monkeypatch):
-    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "tok")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "synthetic-login")
     seen = {}
 
     class Proc:
@@ -468,7 +468,7 @@ def test_claude_code_provider_runs_cli_and_parses(monkeypatch):
     c = p.complete("SYS", msgs, 100)
     assert json.loads(c.text)["verdict"] == "approve_with_nits" and (c.input_tokens, c.output_tokens) == (100, 7)
     assert seen["input"].startswith("U") and "Your previous reply" in seen["input"] and "Feedback" in seen["input"]
-    assert seen["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == "tok" and "GITHUB_TOKEN" not in seen["env"]
+    assert seen["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == "synthetic-login" and "GITHUB_TOKEN" not in seen["env"]
     assert seen["cwd"] == ROOT and 0 < 60 * CFG["limits"]["agent_timeout_minutes"] - seen["timeout"] < 5
 
 
@@ -2245,7 +2245,8 @@ def test_claude_code_runs_sandboxed_and_ignores_the_checkouts_settings(mode):
     assert "excludedCommands" not in box
 
 
-def test_claude_code_keeps_both_git_folders_of_a_worktree_read_only(tmp_path):
+def test_claude_code_keeps_both_git_folders_of_a_worktree_read_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "t")
     main, tree = tmp_path / "main repo", tmp_path / "work"
     git = ["git", "-C", str(main), "-c", "user.name=t", "-c", "user.email=t@example.com"]
     subprocess.run(["git", "init", "-q", str(main)], check=True)
@@ -2253,7 +2254,12 @@ def test_claude_code_keeps_both_git_folders_of_a_worktree_read_only(tmp_path):
     subprocess.run([*git, "worktree", "add", "-q", "--detach", str(tree)], check=True)
     assert CCP.git_dirs(main) == (str(main / ".git"),)
     assert CCP.git_dirs(tree) == (str(main / ".git" / "worktrees" / "work"), str(main / ".git"))
-    assert CCP.git_dirs(tmp_path) == ()
+    with pytest.raises(RuntimeError, match="git folder"):
+        CCP.git_dirs(tmp_path)
+    p = CCP.ClaudeCodeProvider({"model": "m", "secret": "CLAUDE_CODE_OAUTH_TOKEN"}, cwd=ROOT, work_dir=tmp_path,
+                               run=lambda *a, **k: pytest.fail("Claude Code was started"))
+    with pytest.raises(RuntimeError, match="git folder"):
+        p.complete("s", [{"role": "user", "content": "u"}], 10)
 
 
 def test_claude_code_token_is_removed_from_the_answer(monkeypatch):
@@ -2273,7 +2279,9 @@ def test_claude_code_token_is_removed_from_the_answer(monkeypatch):
 @pytest.mark.parametrize("workflow", ["review.yml", "respond.yml"])
 def test_workflows_install_the_claude_sandbox_before_any_pr_code(workflow):
     wf = (REPO / ".github" / "workflows" / workflow).read_text()
-    start = wf.index("npm install -g @anthropic-ai/claude-code")
+    start = wf.index('npm install -g "@anthropic-ai/claude-code@${{ inputs.claude-version }}"')
+    pinned = yaml.safe_load(wf)[True]["workflow_call"]["inputs"]["claude-version"]["default"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", pinned)
     step = wf[start: wf.index("${{ inputs.install }}", start)]
     assert "apt-get install -y -q bubblewrap socat" in step and "apparmor_restrict_unprivileged_userns=0" in step
 
@@ -2282,3 +2290,90 @@ def test_claude_code_says_why_the_sandbox_did_not_start():
     out = {"is_error": True, "subtype": "error_during_execution", "errors": ["sandbox required but unavailable"]}
     with pytest.raises(CCP.CLIError, match="sandbox required but unavailable"):
         CCP.parse_output(json.dumps(out))
+
+
+def guard(tmp_path, pid="pid:[1]", net="net:[1]", secret="NOT_SET_ANYWHERE", read_only=(), monkeypatch=None):
+    """The guard as a session would run it, with the harness's own namespaces faked."""
+    real = os.readlink
+    monkeypatch.setattr(CCP.os, "readlink", lambda p: {"/proc/self/ns/pid": pid, "/proc/self/ns/net": net}.get(p) or real(p))
+    path = CCP.write_guard(tmp_path, "[mark]", secret, read_only)
+    monkeypatch.undo()
+    r = subprocess.run([str(path), "echo ran; exit 3"], capture_output=True, text=True)
+    return r.returncode, r.stdout
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/ns/pid"), reason="Linux only")
+def test_claude_code_guard_runs_a_command_only_inside_a_sandbox(tmp_path, monkeypatch):
+    pid, net = os.readlink("/proc/self/ns/pid"), os.readlink("/proc/self/ns/net")
+    code, out = guard(tmp_path, pid=pid, monkeypatch=monkeypatch)
+    assert code == 126 and "[mark] REFUSED: the harness's processes are visible" in out and "ran" not in out
+    code, out = guard(tmp_path, net=net, monkeypatch=monkeypatch)
+    assert code == 126 and "REFUSED: the runner's network is reachable" in out
+    child = subprocess.Popen(["sleep", "30"], env={"PATH": os.environ["PATH"], "GUARD_TEST_LOGIN": "x"})
+    try:
+        code, out = guard(tmp_path, secret="GUARD_TEST_LOGIN", monkeypatch=monkeypatch)
+    finally:
+        child.kill()
+    assert code == 126 and "REFUSED: the Claude login is visible" in out
+    code, out = guard(tmp_path, read_only=(str(tmp_path / "it's a dir"),), monkeypatch=monkeypatch)
+    assert "it's a dir" not in out                                     # quoted, and a missing folder isn't writable
+
+
+def stream_with(tmp_path, events, stderr="", on_step=None, token="", nonce="[mark]"):
+    cli = tmp_path / "cli.py"
+    cli.write_text("import sys, time\nsys.stdin.read()\n"
+                   f"for l in {[json.dumps(e) for e in events]!r}: print(l, flush=True)\n"
+                   f"sys.stderr.write({stderr!r})\n")
+    return CCP.stream([sys.executable, str(cli)], "p", tmp_path, dict(os.environ), 30, on_step, token, nonce)
+
+
+def bash_events(result, error=False):
+    return [{"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "pytest"}}]}},
+            {"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": result, "is_error": error}]}},
+            {"type": "result", "result": "answer", "usage": {}}]
+
+
+@pytest.mark.parametrize("result, error, why", [
+    ("Exit code 126\n[mark] REFUSED: the Claude login is visible", True, "login is visible"),
+    ("2 passed", False, "without the harness's sandbox check"),
+    ([{"type": "text", "text": "2 passed"}], False, "without the harness's sandbox check"),
+    ("Exit code 1\n1 failed", True, "without the harness's sandbox check")])
+def test_claude_code_stops_when_a_command_was_not_guarded(tmp_path, result, error, why):
+    with pytest.raises(CCP.IsolationError, match=why):
+        stream_with(tmp_path, bash_events(result, error))
+
+
+@pytest.mark.parametrize("result, error", [
+    ("[mark] ok\n2 passed", False), ("Exit code 1\n[mark] ok\n1 failed", True),
+    ("Permission for this tool use was denied.", True), ("Command running in background with ID: b1", False)])
+def test_claude_code_accepts_guarded_and_denied_commands(tmp_path, result, error):
+    odd = [{"type": "system", "message": "plain text"}, {"type": "user", "message": {"content": "plain text"}}]
+    assert stream_with(tmp_path, odd + bash_events(result, error))["result"] == "answer"
+
+
+def test_claude_code_login_never_reaches_progress_errors_or_the_answer(tmp_path):
+    token, steps = "sk-ant-oat01-" + "z" * 80, []
+    events = bash_events("[mark] ok")
+    events[0]["message"]["content"][0]["input"]["command"] = "echo " + "x" * 70 + token      # cut off when displayed
+    events[-1]["result"] = f"it is {token}"
+    out = stream_with(tmp_path, events, on_step=steps.append, token=token)
+    assert out["result"] == "it is [redacted]" and len(steps) == 1 and "sk-ant" not in steps[0] and "zzz" not in steps[0]
+    with pytest.raises(RuntimeError) as e:                             # no result: the end of stderr is reported
+        stream_with(tmp_path, [], stderr=token + "y" * 360, token=token)
+    assert "zzz" not in str(e.value) and "redacted" in str(e.value)
+
+
+@pytest.mark.parametrize("text, ok", [
+    ('{"cleanupPeriodDays": 30, "env": {"A": "1"}}', True), ('{"sandbox": {"enabled": false}}', False),
+    ('{"env": {"CLAUDE_CODE_SHELL_PREFIX": ""}}', False), ("not json", False), ("[]", False), ('{"env": []}', False)])
+@pytest.mark.parametrize("name", ["managed-settings.json", "managed-settings.d/10-org.json"])
+def test_claude_code_stops_before_a_runners_own_settings_can_undo_the_sandbox(tmp_path, name, text, ok):
+    CCP.check_managed_settings(tmp_path)                               # none: fine
+    (tmp_path / name).parent.mkdir(exist_ok=True)
+    (tmp_path / name).write_text(text)
+    if ok:
+        return CCP.check_managed_settings(tmp_path)
+    with pytest.raises(RuntimeError, match="would override the harness's settings"):
+        CCP.check_managed_settings(tmp_path)
