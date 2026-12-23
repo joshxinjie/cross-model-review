@@ -11,7 +11,8 @@ Commands run in Claude Code's own sandbox: no network, writes only in the checko
 no view of the processes that hold the subscription token. The CLI runs in restricted mode, so the checkout's own settings,
 hooks and MCP servers are never loaded, and the file tools stay inside the checkout.
 An organization's managed settings outrank the harness's, so the harness doesn't assume its sandbox is the one in force: a
-guard checks it from inside the session, before every command (see GUARD).
+guard checks it from inside the session, before every command (see GUARD). Settings that remove the guard as well are
+only detected after a command has run.
 """
 
 import json
@@ -135,15 +136,19 @@ class IsolationError(RuntimeError):
     """The session ran, or tried to run, a command outside the sandbox. Its answer is never used."""
 
 
-def check_guarded(event: dict, bash_calls: set[str], nonce: str) -> None:
-    """Every Bash command that ran must show that the guard let it. Called for each event of the stream."""
+def check_guarded(event: dict, open_calls: dict[str, str], nonce: str) -> None:
+    """Every Bash call must show that the guard let it run, or that it never ran. Called for each event of the stream.
+    open_calls holds the calls still without that proof. This detects a missing guard; it can't undo what already ran."""
+    unguarded = ("Claude Code was stopped: a command ran, or may have run, without the harness's sandbox check. An "
+                 "organization's managed Claude settings may have replaced the harness's.")
     message = event.get("message")
     for block in (message.get("content") if isinstance(message, dict) else None) or []:
         if not isinstance(block, dict):
             continue
         if block.get("type") == "tool_use" and block.get("name") == "Bash":
-            bash_calls.add(block.get("id"))
-        if block.get("type") != "tool_result" or block.get("tool_use_id") not in bash_calls:
+            open_calls[str(block.get("id"))] = "no result"
+        call = str(block.get("tool_use_id"))
+        if block.get("type") != "tool_result" or call not in open_calls:
             continue
         content = block.get("content")
         text = content if isinstance(content, str) else "\n".join(
@@ -152,11 +157,20 @@ def check_guarded(event: dict, bash_calls: set[str], nonce: str) -> None:
         if refused:
             raise IsolationError(f"Claude Code was stopped: its sandbox was not in force ({refused.group(1)}). An "
                                  "organization's managed Claude settings may have replaced the harness's.")
-        # Without the mark: fine only if the command never ran (denied), timed out, or went to the background.
-        ran = not block.get("is_error") or text.startswith("Exit code")
-        if ran and f"{nonce} ok" not in text and "background" not in text[:300]:
-            raise IsolationError("Claude Code was stopped: a command ran without the harness's sandbox check. An "
-                                 "organization's managed Claude settings may have replaced the harness's.")
+        if f"{nonce} ok" in text:
+            del open_calls[call]
+        elif not block.get("is_error") or text.startswith("Exit code"):
+            raise IsolationError(unguarded)
+        elif text.startswith("<tool_use_error>"):
+            del open_calls[call]                 # the CLI rejected the call itself, before running anything
+        # Any other error has to be in the final result's list of denied calls.
+    if event.get("type") == "result":
+        denials = event.get("permission_denials")
+        for d in denials if isinstance(denials, list) else []:
+            if isinstance(d, dict):
+                open_calls.pop(str(d.get("tool_use_id")), None)
+        if open_calls:
+            raise IsolationError(unguarded)
 
 
 def cli_schema(schema: dict) -> dict:
@@ -427,7 +441,7 @@ def stream(cmd: list[str], prompt: str, cwd: Path, env: dict, timeout: float, on
     is removed from each raw line first, so progress, errors and the answer can't carry it, or a cut-off part of it."""
     def clean(text: str) -> str:
         return text.replace(token, "[redacted]") if token else text
-    bash_calls: set[str] = set()
+    open_calls: dict[str, str] = {}
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             cwd=cwd, env=env, start_new_session=True)
     timer = threading.Timer(timeout, kill_tree, [proc])
@@ -447,7 +461,7 @@ def stream(cmd: list[str], prompt: str, cwd: Path, env: dict, timeout: float, on
             except json.JSONDecodeError:
                 continue
             if nonce:
-                check_guarded(ev, bash_calls, nonce)
+                check_guarded(ev, open_calls, nonce)
             if ev.get("type") == "assistant" and on_step:
                 for block in ev.get("message", {}).get("content", []):
                     if block.get("type") == "tool_use":
@@ -520,6 +534,10 @@ class ClaudeCodeProvider(Provider):
         # Not in the sandbox's own temp folder, which commands can write to.
         guard_dir = Path(tempfile.mkdtemp(prefix="claude-guard-", dir=os.environ.get("RUNNER_TEMP")))
         env["CLAUDE_CODE_SHELL_PREFIX"] = str(write_guard(guard_dir, nonce, self.secret, read_only))
+        # A background command's result doesn't show the guard's mark. Without the background, a long test run needs more
+        # than the CLI's usual two minutes.
+        env.update(CLAUDE_CODE_DISABLE_BACKGROUND_TASKS="1", BASH_DEFAULT_TIMEOUT_MS="900000",
+                   BASH_MAX_TIMEOUT_MS=str(int(self.timeout * 1000)))
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as fh:
             fh.write(system + command_hint(self.mode, self.extra_env))
             system_file = fh.name

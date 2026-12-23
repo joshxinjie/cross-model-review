@@ -28,10 +28,12 @@ network access. A PR's own `.claude/` settings or `.mcp.json` could also start c
   for a later workflow step.
 - **Settings:** the CLI runs in restricted mode. It ignores the checkout's settings, hooks and MCP servers, and its file
   tools can't read outside the checkout.
-- **Guard:** an organization's managed Claude settings outrank the harness's. So a small script runs inside the session's real
-  sandbox before every command. It refuses the command if the harness's processes, the runner's network or the token are
-  visible, or the git folder is writable. The run stops, and its answer is discarded, if a command was refused or ran
-  without the guard.
+- **Guard:** an organization's managed Claude settings outrank the harness's, so a small script runs inside the
+  session's real sandbox before every command. It refuses the command if the harness's processes, the runner's network
+  or the token are visible, or the git folder is writable. Every command must then show the guard's mark or a recorded
+  denial; otherwise the run stops and its answer is discarded. That second part only detects a problem.
+- **No background commands:** their results can't show the mark, so they are off. A test run can take 15 minutes by
+  default, and up to the whole time budget.
 - **Login in output:** the token is removed from progress, errors and answers before anything is shortened or posted.
 - **Pinned CLI:** a new `claude-version` workflow input (default 2.1.355) replaces "latest".
 
@@ -49,9 +51,10 @@ What a project should know:
 - **How it was tested:** Claude Code 2.1.355 with a synthetic token and a local stand-in for the model. A live review
   and a GitHub-hosted runner have not been tried yet. Managed settings were tested only as
   a file on the machine.
-- **Limits of the guard:** settings an organization delivers through the login can't be read beforehand. If they switch off both
-  the sandbox and the guard, one command can run before the run stops. If they allow certain sites, tests can reach
-  those, but still can't see the token.
+- **Open limit:** settings that an organization delivers through the login can't be read beforehand. If they switch off
+  both the sandbox and the guard, commands can run, read the token and use the network before the run stops. Stopping
+  can't undo that. The guard also can't tell whether such settings allow certain sites. Closing this needs PR code to
+  run where there is no login.
 - **Not fixed here:** the `install` command still runs outside any sandbox on the runner that later holds the
   credentials.
 

@@ -81,7 +81,8 @@ The harness reads a repo's settings from its default branch, so land them in two
 - **No GitHub token near a model.** The review and answer steps get no GitHub token and the git credential is removed
   before any PR code runs (including `install`); only the steps that post or push get one back.
 - **Sandboxes.** Claude Code reviewers have read-only tools plus a short list of commands, which run in Claude Code's own
-  sandbox: no network, no view of the login, and nothing from the PR's own `.claude/` or `.mcp.json`. Codex reviewers work in a
+  sandbox: no network, no view of the login, and nothing from the PR's own `.claude/` or `.mcp.json`. An organization's
+  managed Claude settings could still override that (`docs/release-notes.md`, open limit). Codex reviewers work in a
   throwaway copy with the network off and cached web search only. Authors can edit the PR's files but never the
   review machinery (`REVIEW.md`, `review/`, `reviews/`, `.github/`, plus `protected`), and cannot commit or push.
 - **Validation.** Answers are checked against a JSON schema; a malformed answer gets one retry, inside one time

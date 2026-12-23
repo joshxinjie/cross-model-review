@@ -2268,12 +2268,13 @@ def test_claude_code_token_is_removed_from_the_answer(monkeypatch):
     seen = {}
 
     def run(cmd, **kw):
-        seen["cmd"] = cmd
+        seen.update(cmd=cmd, env=kw["env"])
         out = json.dumps({"result": "it is sk-ant-oat01-synthetic-token", "usage": {}})
         return subprocess.CompletedProcess(cmd, 0, out, "")
     p = CCP.ClaudeCodeProvider({"model": "m", "secret": "CLAUDE_CODE_OAUTH_TOKEN"}, run=run, cwd=ROOT, work_dir=REPO)
     assert p.complete("s", [{"role": "user", "content": "u"}], 10).text == "it is [redacted]"
     box = json.loads(seen["cmd"][seen["cmd"].index("--settings") + 1])["sandbox"]
+    assert seen["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1" and seen["env"]["CLAUDE_CODE_SHELL_PREFIX"]
     assert box["filesystem"]["denyWrite"] == list(CCP.git_dirs(REPO)) != []
 
 
@@ -2341,18 +2342,32 @@ def bash_events(result, error=False):
     ("Exit code 126\n[mark] REFUSED: the Claude login is visible", True, "login is visible"),
     ("2 passed", False, "without the harness's sandbox check"),
     ([{"type": "text", "text": "2 passed"}], False, "without the harness's sandbox check"),
-    ("Exit code 1\n1 failed", True, "without the harness's sandbox check")])
+    ("Exit code 1\n1 failed", True, "without the harness's sandbox check"),
+    ("Command running in background with ID: b1", False, "without the harness's sandbox check"),
+    ("Something went wrong", True, "without the harness's sandbox check"),            # ambiguous, and not a recorded denial
+    ("Permission for this tool use was denied.", True, "without the harness's sandbox check")])    # said, not recorded
 def test_claude_code_stops_when_a_command_was_not_guarded(tmp_path, result, error, why):
     with pytest.raises(CCP.IsolationError, match=why):
         stream_with(tmp_path, bash_events(result, error))
 
 
-@pytest.mark.parametrize("result, error", [
-    ("[mark] ok\n2 passed", False), ("Exit code 1\n[mark] ok\n1 failed", True),
-    ("Permission for this tool use was denied.", True), ("Command running in background with ID: b1", False)])
-def test_claude_code_accepts_guarded_and_denied_commands(tmp_path, result, error):
+def test_claude_code_stops_when_a_command_has_no_result(tmp_path):
+    events = bash_events("[mark] ok")
+    with pytest.raises(CCP.IsolationError, match="may have run"):
+        stream_with(tmp_path, [events[0], events[2]])
+
+
+@pytest.mark.parametrize("result, error, denied", [
+    ("[mark] ok\n2 passed", False, False), ("Exit code 1\n[mark] ok\n1 failed", True, False),
+    ("[mark] ok\nstarted\nCommand did not complete within its 2s timeout and was moved to the background", False, False),
+    ("<tool_use_error>InputValidationError: no command</tool_use_error>", True, False),
+    ("Permission for this tool use was denied.", True, True)])
+def test_claude_code_accepts_guarded_and_denied_commands(tmp_path, result, error, denied):
     odd = [{"type": "system", "message": "plain text"}, {"type": "user", "message": {"content": "plain text"}}]
-    assert stream_with(tmp_path, odd + bash_events(result, error))["result"] == "answer"
+    events = bash_events(result, error)
+    if denied:
+        events[-1]["permission_denials"] = [{"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {}}]
+    assert stream_with(tmp_path, odd + events)["result"] == "answer"
 
 
 def test_claude_code_login_never_reaches_progress_errors_or_the_answer(tmp_path):
