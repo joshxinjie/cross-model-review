@@ -908,7 +908,15 @@ if args[0] == "sandbox":                                      # the harness's ch
     assert "--include-managed-config" in args                 # the same rules as `codex exec`
     control, *files = args[args.index("sh", args.index("-c")) + 1:]
     assert open(control).read() == "readable" and all(os.path.exists(f) for f in files)
-    real = open(os.path.join(home, "auth.json")).read() != "placeholder"
+    config = open(os.path.join(home, "config.toml")).read()
+    if ":workspace" in args:                                  # the machine-rule check: nothing here may hide the files
+        assert "deny" not in config and "harness" not in config and "untrusted" in config
+        assert os.path.dirname(control) == os.path.dirname(files[0]) != home and files[1].endswith("/saved/sandbox-probe")
+        if mode == "redirected":                              # a rule swaps in the harness's profile: not defined here
+            sys.exit("default_permissions refers to undefined profile `harness`")
+        real = False
+    else:
+        real = open(os.path.join(home, "auth.json")).read() != "placeholder"
     if mode == "no-sandbox":
         sys.exit("bwrap: setting up uid map: Permission denied")
     word = {"readable": "READABLE", "unclear": "UNCLEAR"}.get(mode, "HIDDEN")
@@ -1077,11 +1085,14 @@ def test_codex_login_folder_must_be_denied_whatever_the_profile(tmp_path, monkey
     assert calls == [("harness", True), (":workspace", True), ("harness", True)]
     assert denied == [(login / "home" / "auth.json", login / "saved")]   # the same paths as the machine's rules
     assert not (login / "home").exists()                              # deleted after the run
-    p = CX.CodexProvider(CFG["reviewers"]["gpt"], cwd=ROOT, work_dir=tmp_path,
-                         binary=fake_codex(tmp_path, "no-machine-rule"), environ=env)
-    p._run = lambda *a, **k: pytest.fail("Codex was started")
-    with pytest.raises(RuntimeError, match="could read the ChatGPT login"):
-        p.complete("s", [{"role": "user", "content": "u"}], 10)
+    assert not (login / "saved" / "sandbox-probe").exists()
+    for mode, why in (("no-machine-rule", "could read the ChatGPT login"), ("redirected", "could not confirm")):
+        p = CX.CodexProvider(CFG["reviewers"]["gpt"], cwd=ROOT, work_dir=tmp_path,
+                             binary=fake_codex(tmp_path, mode), environ=env)
+        p._run = lambda *a, **k: pytest.fail("Codex was started")
+        with pytest.raises(RuntimeError, match=why):
+            p.complete("s", [{"role": "user", "content": "u"}], 10)
+        assert not (login / "saved" / "sandbox-probe").exists() and not (login / "home").exists()
 
 
 def test_sandbox_checks_count_against_the_time_budget(tmp_path, monkeypatch):

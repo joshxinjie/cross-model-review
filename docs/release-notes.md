@@ -17,7 +17,9 @@ checkout is marked untrusted, so Codex ignores its `.codex/` settings, hooks and
 
 Before each run the harness checks this from inside the sandbox, with a placeholder and then with the real login. The
 second check matters for ChatGPT Business, Enterprise and Edu workspaces, whose administrators' rules load only with
-the login and can replace the harness's profile. A check with a different profile shows that the machine-wide rule works by itself.
+the login and can replace the harness's profile. A separate
+check, from a Codex config that has no block rules at all, shows that the machine-wide rule works by itself. That rule and
+its check exist only in the workflows: a direct call to the provider without `CODEX_LOGIN_DIR` has the profile alone.
 All of them run only the harness's own command, before any PR command, and count towards the review's time limit. Codex
 starts only if the check finished, could read a control file, and got a permission error on every protected file. The
 harness also stops Codex, and discards any answer, if Codex reports that its profile was replaced.

@@ -370,9 +370,7 @@ class CodexProvider(Provider):
             protected = (str(auth_file), *secret_files)
             self._check_login_is_hidden(protected, env, work, tmp, seeded_secrets)
             if self.login_dir:
-                # The workflow also denies the login file in the machine's own Codex rules, which hold whatever profile
-                # the session ends up with. Show that with a profile that has no deny rule of its own.
-                self._check_login_is_hidden(protected, env, work, tmp, seeded_secrets, profile=":workspace")
+                self._check_machine_rule(auth_file, env, work, tmp, Path(work_parent) / "rule-home")
             auth_file.write_text(seeded)
 
             def current_secrets() -> list[str]:
@@ -417,12 +415,29 @@ class CodexProvider(Provider):
                                "for another attempt.")
         return left
 
-    def _check_login_is_hidden(self, files: tuple[str, ...], env: dict, work: Path, tmp: Path,
+    def _check_machine_rule(self, auth_file: Path, env: dict, work: Path, tmp: Path, rule_home: Path) -> None:
+        """The workflows also deny the login's paths in the machine's own Codex rules, which hold whatever profile the
+        session ends up with. Show that from a second CODEX_HOME whose config has no deny rule and doesn't define the
+        harness's profile: if the CLI swaps the profile asked for here, the harness's own can't be what hides the files. A
+        file next to the login must stay readable, so the denial is of those exact paths."""
+        rule_home.mkdir(mode=0o700)
+        (rule_home / "config.toml").write_text(f"[projects.{json.dumps(str(work.resolve()), ensure_ascii=False)}]\n"
+                                               'trust_level = "untrusted"\n')
+        saved = Path(self.login_dir) / "saved" / "sandbox-probe"
+        saved.parent.mkdir(mode=0o700, exist_ok=True)
+        saved.write_text("placeholder")
+        try:
+            self._check_login_is_hidden((str(auth_file), str(saved)), {**env, "HOME": str(rule_home), "CODEX_HOME": str(rule_home)},
+                                        work, auth_file.parent, [], profile=":workspace")
+        finally:
+            saved.unlink()
+
+    def _check_login_is_hidden(self, files: tuple[str, ...], env: dict, work: Path, control_dir: Path,
                                secrets: list[str], profile: str = PROFILE) -> None:
         """Try to read each file from inside the sandbox, in the same folder and under the same rules as `codex exec`
         (the administrator's included). Go on only with positive evidence: the check ran to the end, it could read a control file, and every
         protected file gave a permission error."""
-        control = tmp / "sandbox-control"
+        control = control_dir / "sandbox-control"
         control.write_text("readable")
         cmd = [self.binary, "sandbox", "-P", profile, "--include-managed-config", "--",
                "sh", "-c", SANDBOX_CHECK, "sh", str(control), *files]
