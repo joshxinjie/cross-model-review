@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -2296,7 +2297,8 @@ def guard(tmp_path, pid="pid:[1]", net="net:[1]", secret="NOT_SET_ANYWHERE", rea
     """The guard as a session would run it, with the harness's own namespaces faked."""
     real = os.readlink
     monkeypatch.setattr(CCP.os, "readlink", lambda p: {"/proc/self/ns/pid": pid, "/proc/self/ns/net": net}.get(p) or real(p))
-    path = CCP.write_guard(tmp_path, "[mark]", secret, read_only)
+    folder = Path(tempfile.mkdtemp(dir=tmp_path))                      # new each time, as in a run: the guard is read-only
+    path = CCP.write_guard(folder, "[mark]", secret, read_only)
     monkeypatch.undo()
     r = subprocess.run([str(path), "echo ran; exit 3"], capture_output=True, text=True)
     return r.returncode, r.stdout
