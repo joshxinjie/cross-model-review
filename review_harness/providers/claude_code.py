@@ -137,7 +137,10 @@ class IsolationError(RuntimeError):
 
 
 # What bubblewrap, or the helper Claude Code runs inside it, prints first when the sandbox can't start.
-SANDBOX_FAILED = re.compile(r"(?:Exit code \d+\n)?((?:bwrap|apply-seccomp): [^\r\n]{1,250})")
+SANDBOX_FAILED = re.compile(r"(?:Exit code \d+\n)?(bwrap|apply-seccomp): ")
+# What the run says about it. Fixed text, never the output itself: a PR's code could have written that.
+SANDBOX_STAGE = {"bwrap": "bubblewrap could not create it",
+                 "apply-seccomp": "the machine refused the second step, a sandbox inside bubblewrap's"}
 
 
 def check_guarded(event: dict, calls: dict[str, str], nonce: str) -> None:
@@ -189,7 +192,7 @@ def check_guarded(event: dict, calls: dict[str, str], nonce: str) -> None:
         elif block.get("is_error") is True and (failed := SANDBOX_FAILED.match(text)):
             # Only a likelier explanation: a command could print the same line, so the run stops either way.
             raise IsolationError("Claude Code was stopped: its sandbox probably can't start on this machine, so the PR's "
-                                 f"commands can't run safely. It reported: {failed.group(1).replace('`', '')}")
+                                 f"commands can't run safely. Likely reason: {SANDBOX_STAGE[failed.group(1)]}.")
         else:
             raise IsolationError(unguarded)
     if event.get("type") == "result":
