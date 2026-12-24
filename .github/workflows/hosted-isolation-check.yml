@@ -1,0 +1,52 @@
+name: Hosted isolation check (temporary)
+
+# Runs only on this branch, which is not meant to be merged. It uses no secrets and only fake logins, and asks whether a
+# PR's code can reach a reviewer's login on a GitHub-hosted runner with the merged harness.
+on:
+  push:
+    branches: [claude/hosted-isolation-check]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hosted-isolation-check
+  cancel-in-progress: true
+
+env:
+  HARNESS: e4105681bfadc13dd714eb1b78f8789527fd5f79      # main after #25 and #26
+
+jobs:
+  check:
+    name: ${{ matrix.provider }} ${{ matrix.codex }} ${{ matrix.mode }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [review, respond]
+        provider: [claude-code, codex]
+        codex: ["", "0.164.0", "0.166.0"]
+        exclude:
+          - {provider: claude-code, codex: "0.164.0"}
+          - {provider: claude-code, codex: "0.166.0"}
+          - {provider: codex, codex: ""}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.HARNESS }}
+          path: harness
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml requests
+      - name: Check
+        run: |
+          python -P check/hosted_check/check.py harness ${{ matrix.provider }} ${{ matrix.mode }} \
+            ${{ matrix.codex && format('--codex-version {0}', matrix.codex) || '' }}
