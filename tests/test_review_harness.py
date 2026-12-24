@@ -2512,25 +2512,43 @@ def stream_with(tmp_path, events, stderr="", on_step=None, token="", nonce="[mar
     return CCP.stream([sys.executable, str(cli)], "p", tmp_path, dict(os.environ), 30, on_step, token, nonce)
 
 
-def bash_events(result, error=False):
+def bash_events(result, error=False, meta=None, denials=()):
     return [{"type": "assistant", "message": {"content": [
                 {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "pytest"}}]}},
             {"type": "user", "message": {"content": [
-                {"type": "tool_result", "tool_use_id": "t1", "content": result, "is_error": error}]}},
-            {"type": "result", "result": "answer", "usage": {}}]
+                {"type": "tool_result", "tool_use_id": "t1", "content": result, "is_error": error}]},
+             "tool_result_meta": [{"id": "t1", **(meta or {"permission_decision": {"decision": "accept"}})}]},
+            {"type": "result", "result": "answer", "usage": {}, "permission_denials": list(denials)}]
 
 
-@pytest.mark.parametrize("result, error, why", [
-    ("Exit code 126\n[mark] REFUSED: the Claude login is visible", True, "login is visible"),
-    ("2 passed", False, "without the harness's sandbox check"),
-    ([{"type": "text", "text": "2 passed"}], False, "without the harness's sandbox check"),
-    ("Exit code 1\n1 failed", True, "without the harness's sandbox check"),
-    ("Command running in background with ID: b1", False, "without the harness's sandbox check"),
-    ("Something went wrong", True, "without the harness's sandbox check"),            # ambiguous, and not a recorded denial
-    ("Permission for this tool use was denied.", True, "without the harness's sandbox check")])    # said, not recorded
-def test_claude_code_stops_when_a_command_was_not_guarded(tmp_path, result, error, why):
+INVALID = {"input_invalid": True}                          # as Claude Code 2.1.355 reports them
+DENIED = {"non_execution_kind": "permission-rule", "permission_decision": {"decision": "reject"}}
+DENIAL = {"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {}}
+UNGUARDED = "without the harness's sandbox check"
+
+
+@pytest.mark.parametrize("result, error, meta, denials, why", [
+    ("Exit code 126\n[mark] REFUSED: the Claude login is visible", True, None, (), "login is visible"),
+    ("2 passed", False, None, (), UNGUARDED),
+    ([{"type": "text", "text": "2 passed"}], False, None, (), UNGUARDED),
+    ("Exit code 1\n1 failed", True, None, (), UNGUARDED),
+    ("Command running in background with ID: b1", False, None, (), UNGUARDED),
+    ("Something went wrong", True, None, (), UNGUARDED),
+    # Text that looks like a rejection or denial proves nothing: a command could have printed it.
+    ("<tool_use_error>InputValidationError: no command</tool_use_error>", True, None, (), UNGUARDED),
+    ("<tool_use_error>InputValidationError: no command</tool_use_error>", True, {"other": 1}, (), UNGUARDED),
+    ("Permission for this tool use was denied.", True, None, [DENIAL], UNGUARDED),
+    # Records that contradict each other, or belong to another call or tool.
+    ("rejected", True, {**INVALID, "permission_decision": {"decision": "accept"}}, (), UNGUARDED),
+    ("rejected", False, INVALID, (), UNGUARDED),
+    ("rejected", True, {**INVALID, "id": "t2"}, (), UNGUARDED),
+    ("rejected", True, {"input_invalid": "true"}, (), UNGUARDED),
+    ("denied", True, DENIED, (), UNGUARDED),
+    ("denied", True, DENIED, [{**DENIAL, "tool_name": "Read"}], UNGUARDED),
+    ("denied", True, DENIED, [{**DENIAL, "tool_use_id": "t2"}], UNGUARDED)])
+def test_claude_code_stops_when_a_command_was_not_guarded(tmp_path, result, error, meta, denials, why):
     with pytest.raises(CCP.IsolationError, match=why):
-        stream_with(tmp_path, bash_events(result, error))
+        stream_with(tmp_path, bash_events(result, error, meta, denials))
 
 
 def test_claude_code_stops_when_a_command_has_no_result(tmp_path):
@@ -2539,17 +2557,47 @@ def test_claude_code_stops_when_a_command_has_no_result(tmp_path):
         stream_with(tmp_path, [events[0], events[2]])
 
 
-@pytest.mark.parametrize("result, error, denied", [
-    ("[mark] ok\n2 passed", False, False), ("Exit code 1\n[mark] ok\n1 failed", True, False),
-    ("[mark] ok\nstarted\nCommand did not complete within its 2s timeout and was moved to the background", False, False),
-    ("<tool_use_error>InputValidationError: no command</tool_use_error>", True, False),
-    ("Permission for this tool use was denied.", True, True)])
-def test_claude_code_accepts_guarded_and_denied_commands(tmp_path, result, error, denied):
+@pytest.mark.parametrize("result, error, meta, denials", [
+    ("[mark] ok\n2 passed", False, None, ()), ("Exit code 1\n[mark] ok\n1 failed", True, None, ()),
+    ("[mark] ok\nstarted\nCommand did not complete within its 2s timeout and was moved to the background", False, None, ()),
+    ("<tool_use_error>InputValidationError: no command</tool_use_error>", True, INVALID, ()),
+    ("Permission for this tool use was denied.", True, DENIED, [DENIAL])])
+def test_claude_code_accepts_guarded_and_denied_commands(tmp_path, result, error, meta, denials):
     odd = [{"type": "system", "message": "plain text"}, {"type": "user", "message": {"content": "plain text"}}]
-    events = bash_events(result, error)
-    if denied:
-        events[-1]["permission_denials"] = [{"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {}}]
-    assert stream_with(tmp_path, odd + events)["result"] == "answer"
+    assert stream_with(tmp_path, odd + bash_events(result, error, meta, denials))["result"] == "answer"
+
+
+def tool_use(call, name="Bash"):
+    return {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": call, "name": name, "input": {}}]}}
+
+
+def tool_result(call, text="[mark] ok"):
+    return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": call, "content": text}]}}
+
+
+@pytest.mark.parametrize("events", [
+    [tool_use(None)], [tool_use("")], [tool_use(7)], [tool_use(["t1"])], [tool_use("t 1")], [tool_use("t1\n")],
+    [{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}}],
+    [tool_use("t1"), tool_use("t1"), tool_result("t1")],                                      # two calls, one result
+    [tool_use("t1"), tool_result("t1"), tool_use("t1"), tool_result("t1")],                   # an ID used again later
+    [tool_use("t1", "Read"), tool_use("t1"), tool_result("t1")], [tool_use("t1"), tool_use("t1", "Read")],
+    [tool_use("t1"), tool_result("t1"), tool_result("t1")],                                   # two results, one call
+    [tool_use("t1"), tool_result("t2")], [tool_result("t1")], [tool_result(None)]])
+def test_claude_code_stops_when_call_ids_are_missing_or_reused(tmp_path, events):
+    with pytest.raises(CCP.IsolationError, match="tool call's ID"):
+        stream_with(tmp_path, [*events, {"type": "result", "result": "answer"}])
+
+
+def test_claude_code_keeps_evidence_for_each_command():
+    calls = {}
+    for ev in [tool_use("t1"), tool_use("t2", "Read"), tool_use("t3"), tool_result("t3"), tool_result("t2", "text"),
+               tool_result("t1"), {"type": "result"}]:
+        CCP.check_guarded(ev, calls, "[mark]")
+    assert calls == {"t1": "guarded", "t2": "other tool, answered", "t3": "guarded"}
+    with pytest.raises(CCP.IsolationError, match="may have run"):
+        calls = {}
+        for ev in [tool_use("t1"), tool_use("t3"), tool_result("t3"), {"type": "result"}]:
+            CCP.check_guarded(ev, calls, "[mark]")
 
 
 def test_claude_code_login_never_reaches_progress_errors_or_the_answer(tmp_path):

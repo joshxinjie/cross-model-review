@@ -33,7 +33,7 @@ harness also stops Codex, and discards any answer, if Codex reports that its pro
   already there, the job stops rather than replacing them.
 - **How it was tested:** the real CLI, with a synthetic login and a local stand-in for the model. A live review on a
   real login, a workspace with administrator rules, and a GitHub-hosted runner have not been tried yet.
-- **Claude reviewers:** see "A PR's code can no longer reach the Claude login" below.
+- **Claude reviewers:** see "Claude runs a PR's code in a sandbox" below.
 - **Not fixed here:** the `install` command still runs outside any sandbox on the
   runner that later holds the credentials.
 
@@ -55,7 +55,7 @@ apply. Tests check every call and show a shadow `review_harness/` being ignored.
 - **Not fixed here:** the `install` command and, for agentic reviewers, the PR's tests still run on the same runner
   that later holds the credentials. Moving them to a job without credentials is a separate design decision.
 
-## A PR's code can no longer reach the Claude login (security)
+## Claude runs a PR's code in a sandbox that hides the Claude login, with one open limit (security)
 
 Claude reviewers and authors ran a PR's tests with no sandbox, so test code could read the subscription token and had
 network access. A PR's own `.claude/` settings or `.mcp.json` could also start commands, before the model's first turn.
@@ -67,8 +67,9 @@ network access. A PR's own `.claude/` settings or `.mcp.json` could also start c
   tools can't read outside the checkout.
 - **Guard:** an organization's managed Claude settings outrank the harness's, so a small script runs inside the
   session's real sandbox before every command. It refuses the command if the harness's processes, the runner's network
-  or the token are visible, or the git folder is writable. Every command must then show the guard's mark or a recorded
-  denial; otherwise the run stops and its answer is discarded. That second part only detects a problem.
+  or the token are visible, or the git folder is writable. Every command must then show the guard's mark, or
+  the CLI's own record that it was rejected or denied before it ran. Each call needs its own ID and result. Otherwise the
+  run stops and its answer is discarded. That second part only detects a problem.
 - **No background commands:** their results can't show the mark, so they are off. A test run can take 15 minutes by
   default, and up to the whole time budget.
 - **Login in output:** the token is removed from progress, errors and answers before anything is shortened or posted.

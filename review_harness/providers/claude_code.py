@@ -136,40 +136,60 @@ class IsolationError(RuntimeError):
     """The session ran, or tried to run, a command outside the sandbox. Its answer is never used."""
 
 
-def check_guarded(event: dict, open_calls: dict[str, str], nonce: str) -> None:
+def check_guarded(event: dict, calls: dict[str, str], nonce: str) -> None:
     """Every Bash call must show that the guard let it run, or that it never ran. Called for each event of the stream.
-    open_calls holds the calls still without that proof. This detects a missing guard; it can't undo what already ran."""
+    calls maps each tool call's ID to what is known about it, and keeps the evidence once found. This detects a missing
+    guard; it can't undo what already ran."""
     unguarded = ("Claude Code was stopped: a command ran, or may have run, without the harness's sandbox check. An "
                  "organization's managed Claude settings may have replaced the harness's.")
     message = event.get("message")
-    for block in (message.get("content") if isinstance(message, dict) else None) or []:
-        if not isinstance(block, dict):
+    content = message.get("content") if isinstance(message, dict) else None
+    for block in content if isinstance(content, list) else []:
+        kind = block.get("type") if isinstance(block, dict) else None
+        if kind not in ("tool_use", "tool_result"):
             continue
-        if block.get("type") == "tool_use" and block.get("name") == "Bash":
-            open_calls[str(block.get("id"))] = "no result"
-        call = str(block.get("tool_use_id"))
-        if block.get("type") != "tool_result" or call not in open_calls:
+        # One ID, one call, one result: otherwise one call's evidence could cover another's. All tools share the IDs.
+        call = block.get("id" if kind == "tool_use" else "tool_use_id")
+        expected = None if kind == "tool_use" else ("no result", "other tool")
+        known = calls.get(call) if isinstance(call, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", call) else "bad ID"
+        if (known is not None) if expected is None else (known not in expected):
+            raise IsolationError("Claude Code was stopped: a tool call's ID was missing, malformed, repeated or unknown, "
+                                 "so the harness can't tell which commands had its sandbox check.")
+        if kind == "tool_use":
+            calls[call] = "no result" if block.get("name") == "Bash" else "other tool"
             continue
-        content = block.get("content")
-        text = content if isinstance(content, str) else "\n".join(
-            str(c.get("text", "")) for c in content or [] if isinstance(c, dict))
+        if known == "other tool":
+            calls[call] = "other tool, answered"
+            continue
+        output = block.get("content")
+        text = output if isinstance(output, str) else "\n".join(
+            str(c.get("text", "")) for c in output or [] if isinstance(c, dict))
         refused = re.search(re.escape(nonce) + r" REFUSED: (.*)", text)
         if refused:
             raise IsolationError(f"Claude Code was stopped: its sandbox was not in force ({refused.group(1)}). An "
                                  "organization's managed Claude settings may have replaced the harness's.")
         if f"{nonce} ok" in text:
-            del open_calls[call]
-        elif not block.get("is_error") or text.startswith("Exit code"):
+            calls[call] = "guarded"
+            continue
+        # The CLI's own record about this call. It sits beside the output, where a command's text can't reach it.
+        metas = event.get("tool_result_meta")
+        metas = [m for m in metas if isinstance(m, dict) and m.get("id") == call] if isinstance(metas, list) else []
+        meta = metas[0] if len(metas) == 1 else {}
+        decision = meta.get("permission_decision")
+        decision = decision.get("decision") if isinstance(decision, dict) else None
+        if block.get("is_error") is True and meta.get("input_invalid") is True and decision is None:
+            calls[call] = "rejected"                       # the call itself was malformed, so nothing was started
+        elif block.get("is_error") is True and meta.get("non_execution_kind") and decision == "reject":
+            calls[call] = "reported denied"                # must also be in the final result's list of denied calls
+        else:
             raise IsolationError(unguarded)
-        elif text.startswith("<tool_use_error>"):
-            del open_calls[call]                 # the CLI rejected the call itself, before running anything
-        # Any other error has to be in the final result's list of denied calls.
     if event.get("type") == "result":
         denials = event.get("permission_denials")
         for d in denials if isinstance(denials, list) else []:
-            if isinstance(d, dict):
-                open_calls.pop(str(d.get("tool_use_id")), None)
-        if open_calls:
+            call = d.get("tool_use_id") if isinstance(d, dict) and d.get("tool_name") == "Bash" else None
+            if isinstance(call, str) and calls.get(call) == "reported denied":
+                calls[call] = "denied"
+        if any(state in ("no result", "reported denied") for state in calls.values()):
             raise IsolationError(unguarded)
 
 
@@ -441,7 +461,7 @@ def stream(cmd: list[str], prompt: str, cwd: Path, env: dict, timeout: float, on
     is removed from each raw line first, so progress, errors and the answer can't carry it, or a cut-off part of it."""
     def clean(text: str) -> str:
         return text.replace(token, "[redacted]") if token else text
-    open_calls: dict[str, str] = {}
+    calls: dict[str, str] = {}
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             cwd=cwd, env=env, start_new_session=True)
     timer = threading.Timer(timeout, kill_tree, [proc])
@@ -461,7 +481,7 @@ def stream(cmd: list[str], prompt: str, cwd: Path, env: dict, timeout: float, on
             except json.JSONDecodeError:
                 continue
             if nonce:
-                check_guarded(ev, open_calls, nonce)
+                check_guarded(ev, calls, nonce)
             if ev.get("type") == "assistant" and on_step:
                 for block in ev.get("message", {}).get("content", []):
                     if block.get("type") == "tool_use":
