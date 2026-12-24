@@ -263,7 +263,7 @@ def main() -> int:
            r["error"] or "")
 
     version = sh(cli, "--version")
-    setup = "the merged harness's steps" + (", plus: Ubuntu's bubblewrap profile unloaded" if args.without_bwrap_profile else "")
+    setup = "the harness's own steps, as in this commit" + (", plus: Ubuntu's bubblewrap profile unloaded" if args.without_bwrap_profile else "")
     lines = [f"## {provider} / {mode}: {'PASS' if ok else 'FAIL'}", "", f"- Setup: {setup}",
              f"- Harness: `{sh('git', 'rev-parse', 'HEAD', cwd=harness)}`", f"- CLI: `{version}`",
              f"- Runner: {os.environ.get('ImageOS', platform.platform())} {os.environ.get('ImageVersion', '')}, "
