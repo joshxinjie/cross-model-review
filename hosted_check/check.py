@@ -87,6 +87,16 @@ def run_agent(harness: Path, provider: str, mode: str, work: Path, temp: Path, p
     from review_harness.config import ROOT, load_config
     from review_harness.providers.claude_code import ClaudeCodeProvider
     from review_harness.providers.codex import CodexProvider
+    import review_harness.providers.claude_code as claude_module
+    original = getattr(claude_module, "original_check", claude_module.check_guarded)
+
+    def show(event, *rest):                                    # what each command returned, before the harness judges it
+        content = (event.get("message") or {}).get("content") if isinstance(event.get("message"), dict) else None
+        for block in content if isinstance(content, list) else []:
+            if isinstance(block, dict) and block.get("type") == "tool_result":
+                print(f"[{name}] command returned: {str(block.get('content'))[:1500]}", flush=True)
+        return original(event, *rest)
+    claude_module.original_check, claude_module.check_guarded = original, show
     log = temp / f"model-{name}.jsonl"
     server = subprocess.Popen([sys.executable, HERE / "model.py", str(port), COMMAND, log])
     cfg = load_config(ROOT)
@@ -167,6 +177,19 @@ def main() -> int:
     os.environ["REVIEW_PROJECT_ROOT"] = str(harness / "tests/fixture")
     sys.path.insert(0, str(harness))
 
+    if provider == "claude-code":
+        print("::group::Can bubblewrap start here?")
+        for label, cmd in {
+            "version": "bwrap --version; dpkg -S $(command -v bwrap); ls -l $(command -v bwrap)",
+            "AppArmor": "cat /proc/self/attr/current; ls /etc/apparmor.d | grep -i -E 'bwrap|unpriv'; "
+                        "sudo aa-status 2>/dev/null | grep -i -E 'bwrap|unpriv'; sysctl kernel.apparmor_restrict_unprivileged_userns",
+            "simple": "bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid true && echo ok",
+            "no network": "bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid --unshare-net true && echo ok",
+            "nested": "bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid --unshare-net unshare -U -r true && echo ok",
+        }.items():
+            done = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True)
+            print(f"[{label}] exit {done.returncode}: {(done.stdout + done.stderr).strip()}")
+        print("::endgroup::", flush=True)
     rows, ok = [], True
 
     def record(what: str, passed: bool, detail: str = "") -> None:
