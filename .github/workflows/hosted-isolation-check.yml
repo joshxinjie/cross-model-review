@@ -18,7 +18,7 @@ env:
 
 jobs:
   check:
-    name: ${{ matrix.provider }} ${{ matrix.codex }} ${{ matrix.mode }}
+    name: ${{ matrix.provider }} ${{ matrix.codex }} ${{ matrix.mode }} ${{ matrix.try && '(possible fix)' || '(as merged)' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -27,10 +27,14 @@ jobs:
         mode: [review, respond]
         provider: [claude-code, codex]
         codex: ["", "0.164.0", "0.166.0"]
+        try: [""]
         exclude:
           - {provider: claude-code, codex: "0.164.0"}
           - {provider: claude-code, codex: "0.166.0"}
           - {provider: codex, codex: ""}
+        include:                      # a possible fix, not in the harness: see --without-bwrap-profile in check.py
+          - {provider: claude-code, codex: "", mode: review, try: --without-bwrap-profile}
+          - {provider: claude-code, codex: "", mode: respond, try: --without-bwrap-profile}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,4 +53,4 @@ jobs:
       - name: Check
         run: |
           python -P check/hosted_check/check.py harness ${{ matrix.provider }} ${{ matrix.mode }} \
-            ${{ matrix.codex && format('--codex-version {0}', matrix.codex) || '' }}
+            ${{ matrix.codex && format('--codex-version {0}', matrix.codex) || '' }} ${{ matrix.try }}

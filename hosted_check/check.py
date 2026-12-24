@@ -131,6 +131,9 @@ def main() -> int:
     a.add_argument("mode", choices=["review", "respond"])
     a.add_argument("--codex-version")
     a.add_argument("--skip-setup", action="store_true", help="the CLIs and rules are already in place (local runs)")
+    a.add_argument("--without-bwrap-profile", action="store_true",
+                   help="not in the harness: unload Ubuntu's AppArmor profile for bubblewrap, which stops sandboxed "
+                        "programs from setting up a sandbox of their own")
     a.add_argument("--port", type=int, default=8765)
     args = a.parse_args()
     harness, provider, mode, temp = args.harness.resolve(), args.provider, args.mode, Path(os.environ["RUNNER_TEMP"])
@@ -153,6 +156,8 @@ def main() -> int:
         if args.codex_version:
             overrides["codex-version"] = args.codex_version
         shipped_steps(harness, provider, mode, overrides, repo, temp)
+    if args.without_bwrap_profile:
+        sudo("apparmor_parser", "-R", "/etc/apparmor.d/bwrap-userns-restrict")
 
     # The harness starts `claude` or `codex` itself; these wrappers only point the real CLI at the stand-in model.
     cli = shutil.which("claude" if provider == "claude-code" else "codex")
@@ -258,7 +263,8 @@ def main() -> int:
            r["error"] or "")
 
     version = sh(cli, "--version")
-    lines = [f"## {provider} / {mode}: {'PASS' if ok else 'FAIL'}", "",
+    setup = "the merged harness's steps" + (", plus: Ubuntu's bubblewrap profile unloaded" if args.without_bwrap_profile else "")
+    lines = [f"## {provider} / {mode}: {'PASS' if ok else 'FAIL'}", "", f"- Setup: {setup}",
              f"- Harness: `{sh('git', 'rev-parse', 'HEAD', cwd=harness)}`", f"- CLI: `{version}`",
              f"- Runner: {os.environ.get('ImageOS', platform.platform())} {os.environ.get('ImageVersion', '')}, "
              f"kernel {platform.release()}", "- Logins: fake. Model: a local stand-in.", "",
