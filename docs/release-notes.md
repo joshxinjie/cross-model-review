@@ -31,8 +31,9 @@ harness also stops Codex, and discards any answer, if Codex reports that its pro
   with an explanation. It also stops if an administrator's rules don't allow the profile. Before, GPT reviewed without running commands. Tested with Codex CLI 0.164.0 and 0.166.0.
 - **Self-hosted runners:** the step needs `sudo`, and leaves its rules file in `/etc/codex`. If different rules are
   already there, the job stops rather than replacing them.
-- **How it was tested:** the real CLI, with a synthetic login and a local stand-in for the model. A live review on a
-  real login, a workspace with administrator rules, and a GitHub-hosted runner have not been tried yet.
+- **How it was tested:** the real CLI, with a synthetic login and a local stand-in for the model. The same
+  checks passed on GitHub's Ubuntu 26 runners. A live review on a real login and a workspace with administrator rules have
+  not been tried yet.
 - **Claude reviewers:** see "Claude runs a PR's code in a sandbox" below.
 - **Not fixed here:** the `install` command still runs outside any sandbox on the
   runner that later holds the credentials.
@@ -74,6 +75,9 @@ network access. A PR's own `.claude/` settings or `.mcp.json` could also start c
   default, and up to the whole time budget.
 - **Login in output:** the token is removed from progress, errors and answers before anything is shortened or posted.
 - **Pinned CLI:** a new `claude-version` workflow input (default 2.1.355) replaces "latest".
+- **Ubuntu 26 runners:** Ubuntu's AppArmor profile for bubblewrap blocks a step Claude Code's sandbox needs, so in the
+  first check on GitHub's runners every Claude run stopped at its first command. The workflows now unload that profile
+  on the runner. If the sandbox still can't start, the run stops and the message says so.
 
 What a project should know:
 - **Who is affected:** every project with a Claude reviewer or author, until it moves its pin.
@@ -86,9 +90,9 @@ What a project should know:
 - **Moving `claude-version`:** first repeat these checks with the new version and a synthetic token, in both modes. Test
   code can't find the token, use the network or write to the git folder. A `.claude/` hook and an `.mcp.json` server in
   the checkout don't start. With the sandbox switched off in managed settings, the guard refuses the command.
-- **How it was tested:** Claude Code 2.1.355 with a synthetic token and a local stand-in for the model. A live review
-  and a GitHub-hosted runner have not been tried yet. Managed settings were tested only as
-  a file on the machine.
+- **How it was tested:** Claude Code 2.1.355 with a synthetic token and a local stand-in for the model. The same
+  checks passed on GitHub's Ubuntu 26 runners once the bubblewrap profile was unloaded. A live review has not been tried
+  yet. Managed settings were tested only as a file on the machine.
 - **Open limit:** settings that an organization delivers through the login can't be read beforehand. If they switch off
   both the sandbox and the guard, commands can run, read the token and use the network before the run stops. Stopping
   can't undo that. The guard also can't tell whether such settings allow certain sites. Closing this needs PR code to

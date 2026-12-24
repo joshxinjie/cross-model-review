@@ -2468,6 +2468,7 @@ def test_workflows_install_the_claude_sandbox_before_any_pr_code(workflow):
     assert re.fullmatch(r"\d+\.\d+\.\d+", pinned)
     step = wf[start: wf.index("${{ inputs.install }}", start)]
     assert "apt-get install -y -q bubblewrap socat" in step and "apparmor_restrict_unprivileged_userns=0" in step
+    assert "profile=/etc/apparmor.d/bwrap-userns-restrict" in step and 'sudo apparmor_parser -R "$profile"' in step
 
 
 def test_claude_code_says_why_the_sandbox_did_not_start():
@@ -2549,6 +2550,24 @@ UNGUARDED = "without the harness's sandbox check"
 def test_claude_code_stops_when_a_command_was_not_guarded(tmp_path, result, error, meta, denials, why):
     with pytest.raises(CCP.IsolationError, match=why):
         stream_with(tmp_path, bash_events(result, error, meta, denials))
+
+
+SETGROUPS = ("apply-seccomp: write /proc/self/setgroups (nested userns is capability-restricted; caller must provide "
+             "CAP_SYS_ADMIN): Permission denied")
+
+
+@pytest.mark.parametrize("line", [SETGROUPS, "bwrap: Creating new namespace failed: (ENOSPC)"])
+def test_claude_code_says_when_the_sandbox_could_not_start_for_a_command(tmp_path, line):
+    with pytest.raises(CCP.IsolationError) as e:
+        stream_with(tmp_path, bash_events(f"Exit code 1\n{line}\nmore `output`", True))
+    assert "sandbox probably can't start" in str(e.value) and str(e.value).endswith(line)
+    assert "managed" not in str(e.value) and "more" not in str(e.value)
+
+
+def test_claude_code_sandbox_failure_message_does_not_excuse_other_output(tmp_path):
+    for text, error in ((f"1 failed\n{SETGROUPS}", True), (SETGROUPS, False)):      # not first, or not an error
+        with pytest.raises(CCP.IsolationError, match=UNGUARDED):
+            stream_with(tmp_path, bash_events(text, error))
 
 
 def test_claude_code_stops_when_a_command_has_no_result(tmp_path):
