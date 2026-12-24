@@ -14,10 +14,11 @@ copy. It never asks for approval. It does not load AGENTS.md project docs (a PR 
 reviewer) or the checkout's `.codex/` settings (which could start commands outside the sandbox), and its web search is limited to OpenAI's cached index (no live page visits), matching the Claude
 reviewer's search-but-no-fetch rule in REVIEW.md. Its environment holds no GitHub token, Claude token or API key; the workflow also
 keeps those out of the review step and removes the git credential before it (sandboxed commands can read most files the
-runner user can). The exception is the login itself: a permission profile (`sandbox_config`) denies them CODEX_HOME and
-a refreshed login left by an earlier attempt, so a PR's tests can't read it and have it quoted in the posted review. In
-the workflows the login sits at a fixed path ($CODEX_LOGIN_DIR) that the machine's own Codex rules also deny; those rules
-hold even if a ChatGPT workspace's rules replace the profile.
+runner user can). The exception is the login itself: a permission profile (`sandbox_config`) denies it to them, so a PR's
+tests can't read it and have it quoted in the posted review. A direct call denies all of CODEX_HOME, and a refreshed login
+left by an earlier attempt. In the workflows the login sits at a fixed path ($CODEX_LOGIN_DIR); there the profile, and the
+machine's own Codex rules, deny exactly auth.json and the saved/ folder, and the rest of CODEX_HOME (config, logs) stays
+readable. The machine's rules hold even if a ChatGPT workspace's rules replace the profile.
 Every run checks that, first with a placeholder and then with the real login, before any PR command can start, and
 stops if it can't confirm it.
 As the author (mode "respond", `/respond` on Codex-built PRs) it instead edits the PR's checkout in place, with no

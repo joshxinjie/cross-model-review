@@ -33,7 +33,8 @@ harness also stops Codex, and discards any answer, if Codex reports that its pro
   already there, the job stops rather than replacing them.
 - **How it was tested:** the real CLI, with a synthetic login and a local stand-in for the model. A live review on a
   real login, a workspace with administrator rules, and a GitHub-hosted runner have not been tried yet.
-- **Not fixed here:** Claude reviewers are unchanged. The `install` command still runs outside any sandbox on the
+- **Claude reviewers:** see "Claude runs a PR's code in a sandbox" below.
+- **Not fixed here:** the `install` command still runs outside any sandbox on the
   runner that later holds the credentials.
 
 ## Harness commands can no longer be shadowed by the checkout (security)
@@ -53,6 +54,47 @@ apply. Tests check every call and show a shadow `review_harness/` being ignored.
   Python, `-P` is an unknown option and the job fails rather than running unsafely.
 - **Not fixed here:** the `install` command and, for agentic reviewers, the PR's tests still run on the same runner
   that later holds the credentials. Moving them to a job without credentials is a separate design decision.
+
+## Claude runs a PR's code in a sandbox that hides the Claude login, with one open limit (security)
+
+Claude reviewers and authors ran a PR's tests with no sandbox, so test code could read the subscription token and had
+network access. A PR's own `.claude/` settings or `.mcp.json` could also start commands, before the model's first turn.
+
+- **Commands** now run in Claude Code's own sandbox: no network, no view of the processes that hold the token, and
+  writes only in the checkout and temp folders. The checkout's git folder is read-only, so a PR can't plant a git hook
+  for a later workflow step.
+- **Settings:** the CLI runs in restricted mode. It ignores the checkout's settings, hooks and MCP servers, and its file
+  tools can't read outside the checkout.
+- **Guard:** an organization's managed Claude settings outrank the harness's, so a small script runs inside the
+  session's real sandbox before every command. It refuses the command if the harness's processes, the runner's network
+  or the token are visible, or the git folder is writable. Every command must then show the guard's mark, or
+  the CLI's own record that it was rejected or denied before it ran. Each call needs its own ID and result. Otherwise the
+  run stops and its answer is discarded. That second part only detects a problem.
+- **No background commands:** their results can't show the mark, so they are off. A test run can take 15 minutes by
+  default, and up to the whole time budget.
+- **Login in output:** the token is removed from progress, errors and answers before anything is shortened or posted.
+- **Pinned CLI:** a new `claude-version` workflow input (default 2.1.355) replaces "latest".
+
+What a project should know:
+- **Who is affected:** every project with a Claude reviewer or author, until it moves its pin.
+- **What a project changes:** only the pin: the SHA after `uses: …@` and `harness-ref`, in each caller.
+- **Tests without network:** tests that need the internet now fail during Claude reviews and answers. Codex runs
+  already work this way.
+- **New way to fail:** the workflow installs `bubblewrap` and `socat` when they are missing (`sudo` needed). If the
+  sandbox can't start, the checkout's git folder can't be found, or the runner has its own managed settings for the
+  sandbox, the run stops.
+- **Moving `claude-version`:** first repeat these checks with the new version and a synthetic token, in both modes. Test
+  code can't find the token, use the network or write to the git folder. A `.claude/` hook and an `.mcp.json` server in
+  the checkout don't start. With the sandbox switched off in managed settings, the guard refuses the command.
+- **How it was tested:** Claude Code 2.1.355 with a synthetic token and a local stand-in for the model. A live review
+  and a GitHub-hosted runner have not been tried yet. Managed settings were tested only as
+  a file on the machine.
+- **Open limit:** settings that an organization delivers through the login can't be read beforehand. If they switch off
+  both the sandbox and the guard, commands can run, read the token and use the network before the run stops. Stopping
+  can't undo that. The guard also can't tell whether such settings allow certain sites. Closing this needs PR code to
+  run where there is no login.
+- **Not fixed here:** the `install` command still runs outside any sandbox on the runner that later holds the
+  credentials.
 
 ## GPT-6.2 Sol: refused with Codex CLI 0.164.0, template back on GPT-6.1 Sol
 
