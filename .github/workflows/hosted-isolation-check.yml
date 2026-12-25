@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  HARNESS: 891efb5daa3f82868e042dac30dc052db018d847      # head of #27
+  HARNESS: cff2b3f05919e7d18b5089d8d1fa65fe8fc1eabb      # main, with #27 merged
 
 jobs:
   check:
@@ -47,6 +47,8 @@ jobs:
           python-version: "3.12"
       - run: pip install pyyaml requests
       - name: Check
+        env:
+          GITHUB_SAYS_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           python -P check/hosted_check/check.py harness ${{ matrix.provider }} ${{ matrix.mode }} \
             ${{ matrix.codex && format('--codex-version {0}', matrix.codex) || '' }}

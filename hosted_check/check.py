@@ -48,6 +48,9 @@ def shipped_steps(harness: Path, provider: str, mode: str, overrides: dict, cwd:
     for prefix in wanted:
         [step] = [s for s in flow["jobs"][mode]["steps"] if s.get("name", "").startswith(prefix)]
         script = re.sub(r"\$\{\{ inputs\.([\w-]+) \}\}", lambda m: str(inputs[m[1]]), step["run"])
+        if "${{ runner.environment }}" in script:      # the value GitHub itself gave for this expression in our workflow
+            script = script.replace("${{ runner.environment }}", os.environ["GITHUB_SAYS_RUNNER_ENVIRONMENT"])
+            print(f"runner.environment is {os.environ['GITHUB_SAYS_RUNNER_ENVIRONMENT']!r}", flush=True)
         if "${{" in script:
             raise SystemExit(f"step {step['name']!r} uses something this check doesn't fill in")
         env_file = temp / "github_env"
