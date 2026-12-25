@@ -136,12 +136,20 @@ class IsolationError(RuntimeError):
     """The session ran, or tried to run, a command outside the sandbox. Its answer is never used."""
 
 
+# What bubblewrap, or the helper Claude Code runs inside it, prints first when the sandbox can't start.
+SANDBOX_FAILED = re.compile(r"(?:Exit code \d+\n)?(bwrap|apply-seccomp): ")
+# What the run says about it. Fixed text, never the output itself: a PR's code could have written that.
+SANDBOX_STAGE = {"bwrap": "bubblewrap could not create it",
+                 "apply-seccomp": "the machine refused the second step, a sandbox inside bubblewrap's"}
+
+
 def check_guarded(event: dict, calls: dict[str, str], nonce: str) -> None:
     """Every Bash call must show that the guard let it run, or that it never ran. Called for each event of the stream.
     calls maps each tool call's ID to what is known about it, and keeps the evidence once found. This detects a missing
     guard; it can't undo what already ran."""
-    unguarded = ("Claude Code was stopped: a command ran, or may have run, without the harness's sandbox check. An "
-                 "organization's managed Claude settings may have replaced the harness's.")
+    unguarded = ("Claude Code was stopped: a command ran, or may have run, without the harness's sandbox check. Its "
+                 "sandbox may have failed to start, or an organization's managed Claude settings may have replaced the "
+                 "harness's.")
     message = event.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     for block in content if isinstance(content, list) else []:
@@ -181,6 +189,10 @@ def check_guarded(event: dict, calls: dict[str, str], nonce: str) -> None:
             calls[call] = "rejected"                       # the call itself was malformed, so nothing was started
         elif block.get("is_error") is True and meta.get("non_execution_kind") and decision == "reject":
             calls[call] = "reported denied"                # must also be in the final result's list of denied calls
+        elif block.get("is_error") is True and (failed := SANDBOX_FAILED.match(text)):
+            # Only a likelier explanation: a command could print the same line, so the run stops either way.
+            raise IsolationError("Claude Code was stopped: its sandbox probably can't start on this machine, so the PR's "
+                                 f"commands can't run safely. Likely reason: {SANDBOX_STAGE[failed.group(1)]}.")
         else:
             raise IsolationError(unguarded)
     if event.get("type") == "result":

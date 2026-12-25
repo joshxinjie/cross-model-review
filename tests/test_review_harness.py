@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 
 
 import tomllib
@@ -2468,6 +2469,26 @@ def test_workflows_install_the_claude_sandbox_before_any_pr_code(workflow):
     assert re.fullmatch(r"\d+\.\d+\.\d+", pinned)
     step = wf[start: wf.index("${{ inputs.install }}", start)]
     assert "apt-get install -y -q bubblewrap socat" in step and "apparmor_restrict_unprivileged_userns=0" in step
+    assert "profile=/etc/apparmor.d/bwrap-userns-restrict" in step and 'sudo apparmor_parser -R "$profile"' in step
+
+
+@pytest.mark.parametrize("workflow", ["review.yml", "respond.yml"])
+@pytest.mark.parametrize("environment, unloads", [("github-hosted", True), ("self-hosted", False), ("", False)])
+def test_workflows_unload_the_bubblewrap_profile_only_on_github_hosted_runners(tmp_path, workflow, environment, unloads):
+    wf = (REPO / ".github" / "workflows" / workflow).read_text()
+    assert wf.count("apparmor_parser") == 1
+    start = wf.index("profile=/etc/apparmor.d/bwrap-userns-restrict")
+    script = textwrap.dedent(" " * 20 + wf[start: wf.index("${{ inputs.install }}", start)].split("cd ")[0]).strip()
+    if workflow == "respond.yml":
+        script = script.rsplit("fi", 1)[0]                    # that one closes "if codex", which starts before the cut
+    profile = tmp_path / "profile"
+    profile.touch()
+    script = script.replace("/etc/apparmor.d/bwrap-userns-restrict", str(profile))
+    script = script.replace("${{ runner.environment }}", environment)
+    r = subprocess.run(["bash", "-euc", 'sudo() { echo "ran: $*"; }\n' + script], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert (f"ran: apparmor_parser -R {profile}" in r.stdout) is unloads
+    assert ("left " in r.stdout) is not unloads
 
 
 def test_claude_code_says_why_the_sandbox_did_not_start():
@@ -2549,6 +2570,25 @@ UNGUARDED = "without the harness's sandbox check"
 def test_claude_code_stops_when_a_command_was_not_guarded(tmp_path, result, error, meta, denials, why):
     with pytest.raises(CCP.IsolationError, match=why):
         stream_with(tmp_path, bash_events(result, error, meta, denials))
+
+
+SETGROUPS = ("apply-seccomp: write /proc/self/setgroups (nested userns is capability-restricted; caller must provide "
+             "CAP_SYS_ADMIN): Permission denied")
+
+
+@pytest.mark.parametrize("line, stage", [(SETGROUPS, "apply-seccomp"), ("bwrap: Creating new namespace failed", "bwrap"),
+                                         ("bwrap: @someone [click](https://example.com) TEXT-FROM-THE-PR", "bwrap")])
+def test_claude_code_says_when_the_sandbox_could_not_start_for_a_command(tmp_path, line, stage):
+    with pytest.raises(CCP.IsolationError) as e:
+        stream_with(tmp_path, bash_events(f"Exit code 1\n{line}\nmore `output`", True))
+    assert str(e.value) == ("Claude Code was stopped: its sandbox probably can't start on this machine, so the PR's "
+                            f"commands can't run safely. Likely reason: {CCP.SANDBOX_STAGE[stage]}.")      # none of the output
+
+
+def test_claude_code_sandbox_failure_message_does_not_excuse_other_output(tmp_path):
+    for text, error in ((f"1 failed\n{SETGROUPS}", True), (SETGROUPS, False)):      # not first, or not an error
+        with pytest.raises(CCP.IsolationError, match=UNGUARDED):
+            stream_with(tmp_path, bash_events(text, error))
 
 
 def test_claude_code_stops_when_a_command_has_no_result(tmp_path):

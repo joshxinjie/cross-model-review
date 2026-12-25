@@ -214,6 +214,18 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
+          # Ubuntu 26 runners also have an AppArmor profile for bubblewrap that stops programs inside it from setting up
+          # a sandbox of their own, which Claude Code's sandbox does for each command. Unload it only on a GitHub-hosted
+          # runner, which is thrown away after the job: on a self-hosted one the change would outlive this run.
+          profile=/etc/apparmor.d/bwrap-userns-restrict
+          if [ -e "$profile" ]; then
+            if [ "${{ runner.environment }}" = github-hosted ]; then
+              sudo apparmor_parser -R "$profile" \
+                || echo "::warning::Could not unload $profile; if Claude's sandbox can't start, the run will stop"
+            else
+              echo "::warning::Not a GitHub-hosted runner: left $profile loaded; if Claude's sandbox can't start, the run will stop"
+            fi
+          fi
           ${{ inputs.install }}
 
       - name: Install the Codex CLI and the repo's dependencies (Codex reviewer)
