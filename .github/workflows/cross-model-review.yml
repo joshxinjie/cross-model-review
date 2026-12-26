@@ -1,0 +1,32 @@
+name: Cross-model review
+
+# A model from a different family reviews pull requests and the project, under REVIEW.md and review/config.yaml.
+# Start it from the GitHub app: comment "/review" on a pull request. The reviewer only comments.
+# Comments are the only trigger, because GitHub always loads this file from main for them. A pull_request trigger
+# would load it from the PR, and a manual run from whichever branch is picked, so a PR could change its own pin.
+# This is the harness reviewing its own pull requests. It calls the reusable workflow at a pinned, already-merged
+# commit (never this PR's code), so a pull request cannot change how it is reviewed. Pinned to 01f3cf8 (#24 merge);
+# move both SHAs together in their own PR. Needs CODEX_AUTH_JSON (its own ChatGPT login) and SECRETS_WRITE_TOKEN.
+
+on:
+  issue_comment:
+    types: [created]
+
+jobs:
+  review:
+    # Cheap pre-filter so ordinary comments don't start a runner; the harness makes the real decision.
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request && startsWith(github.event.comment.body, '/review'))
+    permissions:
+      contents: write          # review records on reviewer/archive, project-review PR branches
+      pull-requests: write     # review comments, project-review PRs
+      issues: write            # comments, reactions, removing the label
+    uses: joshxinjie/cross-model-review/.github/workflows/review.yml@01f3cf8481b6066555f5f865242d6d2c7e606a2d   # pin: same full SHA as harness-ref
+    with:
+      harness-ref: 01f3cf8481b6066555f5f865242d6d2c7e606a2d   # keep identical to the SHA after @ above
+      # A fixed list, not the PR's requirements-dev.txt: this step runs outside any sandbox, on the runner that later
+      # holds the credentials, so a PR must not choose what it installs. Keep in step with requirements-dev.txt.
+      install: "pip install pyyaml requests pytest"
+      label: review
+    secrets: inherit
