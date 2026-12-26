@@ -15,58 +15,116 @@ class Step(Enum):
 
 
 @dataclass(frozen=True)
-class Snapshot:
-    # Trusted adapter inputs only. Unknown evidence must never imply success.
+class Decision:
+    step: Step
+    reason: str
+
+
+@dataclass(frozen=True)
+class Response:
+    # Target of the response, not the resulting commit.
     head: str
-    reviews: int  # completed independent reviews across all revisions
-    responses: int  # author rounds already started across all revisions
-    eligible: bool = False  # open, non-draft, same repo, ordinary parent, opt-in
-    permitted: bool = False  # current scope, schedule, budget and provider gates
-    idle: bool = False  # no pending job, fix PR or assigned author
-    reviewed: str | None = None
-    verdict: str | None = None  # normalized only after checking reviewer provenance
-    last_response_to: str | None = None
+    base: str
+    outcome: str  # pending, failed, cancelled, changed, no_change
+
+
+@dataclass(frozen=True)
+class Review:
+    head: str
+    base: str
+    verdict: str  # clear or changes, after independently verified dispositions
+    response: Response | None = None
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    head: str
+    base: str
+    history: tuple[Review, ...] | None = None  # oldest first, None = unavailable
+    eligible: bool = False
+    permitted: bool = False
+    idle: bool = False
     checks_and_dispositions_complete: bool = False
-    exception: bool = False  # disagreement, exhausted retries or scope growth
+    exception: bool = False
+    # From rounds.review_round on this exact archive. Never infer closing
+    # from the count alone: /review full and oversized histories widen scope.
+    full_reviews: int | None = None
+    next_closing: bool | None = None
 
 
 def _sha(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value) is not None
 
 
-def plan(s: Snapshot) -> Step:
-    """Return one advisory step. No step authorizes dispatch or merge."""
-    if not _sha(s.head) or s.eligible is not True:
-        return Step.HOLD
+def explain(s: Snapshot) -> Decision:
+    """Return a proposed step with its reason. No step grants authority."""
+    if s.eligible is not True:
+        return Decision(Step.HOLD, "ineligible or eligibility unknown")
     if s.exception is not False:
-        return Step.ESCALATE
-    if s.permitted is not True or s.idle is not True:
-        return Step.HOLD
-    if any(type(n) is not int or n < 0 for n in (s.reviews, s.responses)):
-        return Step.HOLD
-    if s.reviews > 3 or s.responses > 2 or s.responses > s.reviews:
-        return Step.ESCALATE
-    if s.responses:
-        if not _sha(s.last_response_to) or s.last_response_to == s.head:
-            return Step.HOLD
-    elif s.last_response_to is not None:
-        return Step.HOLD
-    if s.reviews == 0:
-        if s.reviewed is not None or s.verdict is not None:
-            return Step.HOLD
-        return Step.REVIEW
-    if not _sha(s.reviewed) or s.verdict not in ("clear", "changes"):
-        return Step.HOLD
-    if s.responses == s.reviews and s.last_response_to != s.reviewed:
-        return Step.HOLD
-    if s.reviewed != s.head:
-        if s.reviews == 3:
-            return Step.ESCALATE
-        return Step.CLOSE_CHECK if s.reviews == 2 else Step.REVIEW
-    if s.verdict == "changes":
-        if s.reviews == 3 or s.responses == 2:
-            return Step.ESCALATE
-        return Step.RESPOND
-    if s.checks_and_dispositions_complete is True:
-        return Step.HANDOFF
-    return Step.HOLD
+        return Decision(Step.ESCALATE, "scope, disagreement or retry exception")
+    if s.permitted is not True:
+        return Decision(Step.HOLD, "permission, schedule or budget unverified")
+    if s.idle is not True:
+        return Decision(Step.HOLD, "assigned worker, pending fix or unknown job state")
+    if not _sha(s.head) or not _sha(s.base):
+        return Decision(Step.HOLD, "missing or invalid current head/base")
+    if not isinstance(s.history, tuple):
+        return Decision(Step.HOLD, "review history unavailable")
+    if s.full_reviews is not None and (type(s.full_reviews) is not int or s.full_reviews < 1):
+        return Decision(Step.HOLD, "invalid project limit")
+
+    # The portfolio ceiling can tighten a project limit, never expand it.
+    limit = min(s.full_reviews or 2, 2)
+    count = len(s.history)
+    if count > limit + 1:
+        return Decision(Step.ESCALATE, "review history exceeds pilot cap")
+    for index, review in enumerate(s.history):
+        if (not isinstance(review, Review) or not _sha(review.head)
+                or not _sha(review.base) or review.verdict not in ("clear", "changes")):
+            return Decision(Step.HOLD, "invalid independent review record")
+        response = review.response
+        if response is None:
+            continue
+        if (not isinstance(response, Response) or response.head != review.head
+                or response.base != review.base):
+            return Decision(Step.HOLD, "response target does not match its review")
+        if index >= limit:
+            return Decision(Step.ESCALATE, "response beyond remediation cap")
+        if response.outcome in ("failed", "cancelled"):
+            return Decision(Step.ESCALATE, "author attempt failed or was cancelled")
+        if response.outcome == "pending":
+            return Decision(Step.HOLD, "author response pending")
+        if response.outcome not in ("changed", "no_change"):
+            return Decision(Step.HOLD, "unknown author outcome")
+        if response.outcome == "changed":
+            following = s.history[index + 1] if index + 1 < count else None
+            next_head = following.head if isinstance(following, Review) else s.head
+            if next_head == review.head:
+                return Decision(Step.HOLD, "changed response lacks a new revision")
+
+    last = s.history[-1] if count else None
+    if last is None or (last.head, last.base) != (s.head, s.base):
+        if count > limit:
+            return Decision(Step.ESCALATE, "revision changed after final check")
+        if type(s.next_closing) is not bool:
+            return Decision(Step.HOLD, "next review scope unknown")
+        if s.next_closing and (s.full_reviews is None or count < s.full_reviews):
+            return Decision(Step.HOLD, "closing scope conflicts with project policy")
+        if count == limit and not s.next_closing:
+            return Decision(Step.ESCALATE, "full review would exceed pilot cap")
+        reason = "initial review" if not last else "head or base changed"
+        return Decision(Step.CLOSE_CHECK if s.next_closing else Step.REVIEW, reason)
+
+    if last.verdict == "changes":
+        if last.response is not None:
+            return Decision(Step.ESCALATE, "no-code reply left unresolved findings")
+        if count > limit:
+            return Decision(Step.ESCALATE, "findings remain after closing review")
+        return Decision(Step.RESPOND, "unanswered findings on current revision")
+    if s.checks_and_dispositions_complete is not True:
+        return Decision(Step.HOLD, "checks or dispositions outstanding")
+    return Decision(Step.HANDOFF, "current head and base independently cleared")
+
+
+def plan(s: Snapshot) -> Step:
+    return explain(s).step
